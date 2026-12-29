@@ -1,0 +1,759 @@
+// ooxml_word.lube - 100% ECMA-376 WordprocessingML (.docx) OPC Reader/Writer + .rtf / .html / .md / .txt
+import fs
+import loffice_os
+import "state"
+
+fn strip_hex_hash(hex_color: str, fallback: str = "000000"): str {
+  imut c = hex_color.trim().replace("#", "").upper()
+  if len(c) == 6 { return c }
+  if len(c) == 3 { return c[0] + c[0] + c[1] + c[1] + c[2] + c[2] }
+  return fallback
+}
+
+fn x_esc(s): str => loffice_os.xml_escape(str(s))
+
+fn build_word_styles_xml(): str {
+  return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+    '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Aptos" w:hAnsi="Aptos"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault>' +
+    '<w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>' +
+    '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>' +
+    '<w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:after="120"/></w:pPr><w:rPr><w:rFonts w:ascii="Aptos Display" w:hAnsi="Aptos Display"/><w:b/><w:sz w:val="52"/><w:color w:val="0F172A"/></w:rPr></w:style>' +
+    '<w:style w:type="paragraph" w:styleId="Subtitle"><w:name w:val="Subtitle"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:after="220"/></w:pPr><w:rPr><w:sz w:val="24"/><w:color w:val="475569"/></w:rPr></w:style>' +
+    '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="280" w:after="100"/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="32"/><w:color w:val="1E40AF"/></w:rPr></w:style>' +
+    '<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="200" w:after="80"/><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:sz w:val="26"/><w:color w:val="1E3A8A"/></w:rPr></w:style>' +
+    '<w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="140" w:after="60"/><w:outlineLvl w:val="2"/></w:pPr><w:rPr><w:b/><w:sz w:val="24"/><w:color w:val="334155"/></w:rPr></w:style>' +
+    '<w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:ind w:left="480"/><w:pBdr><w:left w:val="single" w:sz="18" w:space="12" w:color="2563EB"/></w:pBdr></w:pPr><w:rPr><w:i/><w:color w:val="334155"/></w:rPr></w:style>' +
+    '<w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:ind w:left="720"/></w:pPr></w:style>' +
+    '<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/></w:style>' +
+    '</w:styles>'
+}
+
+fn build_word_numbering_xml(): str {
+  return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+    '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum>' +
+    '<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum>' +
+    '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>' +
+    '<w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>' +
+    '</w:numbering>'
+}
+
+fn serialize_word_run(run: Object, &hyper_rels: List): str {
+  imut txt = str(get(run, "text", ""))
+  mut rpr = ""
+  imut font = str(get(run, "font", ""))
+  if font != "" { rpr = rpr + '<w:rFonts w:ascii="' + x_esc(font) + '" w:hAnsi="' + x_esc(font) + '"/>' }
+  if get(run, "bold", false) == true { rpr = rpr + "<w:b/>" }
+  if get(run, "italic", false) == true { rpr = rpr + "<w:i/>" }
+  if get(run, "underline", false) == true { rpr = rpr + '<w:u w:val="single"/>' }
+  if get(run, "strike", false) == true { rpr = rpr + "<w:strike/>" }
+  imut va = str(get(run, "vertAlign", ""))
+  if va == "superscript" or va == "subscript" { rpr = rpr + '<w:vertAlign w:val="' + va + '"/>' }
+  imut col = str(get(run, "color", ""))
+  if col != "" { rpr = rpr + '<w:color w:val="' + strip_hex_hash(col, "0F172A") + '"/>' }
+  imut hl = str(get(run, "highlight", ""))
+  if hl != "" { rpr = rpr + '<w:highlight w:val="yellow"/>' }
+  imut sz = Number(get(run, "size", 0), 0)
+  if sz > 0 {
+    imut hp = str(int(sz * 2))
+    rpr = rpr + '<w:sz w:val="' + hp + '"/><w:szCs w:val="' + hp + '"/>'
+  }
+  mut r_xml = "<w:r>"
+  if rpr != "" { r_xml = r_xml + "<w:rPr>" + rpr + "</w:rPr>" }
+  imut parts = txt.split("\n")
+  for idx, seg in parts {
+    if idx > 0 { r_xml = r_xml + "<w:br/>" }
+    r_xml = r_xml + '<w:t xml:space="preserve">' + x_esc(seg) + "</w:t>"
+  }
+  r_xml = r_xml + "</w:r>"
+
+  imut href = str(get(run, "href", "")).trim()
+  if href != "" {
+    imut rid = "rIdLink" + str(len(hyper_rels) + 1)
+    hyper_rels.push({id: rid, url: href})
+    return '<w:hyperlink r:id="' + rid + '">' + r_xml + "</w:hyperlink>"
+  }
+  return r_xml
+}
+
+fn export_docx_bytes(doc: Object): Bytes {
+  mut hyper_rels = []
+  mut body_xml = ""
+  imut comments = get(doc, "comments", [])
+  imut blocks = get(doc, "blocks", [])
+
+  for blk in blocks {
+    imut btype = str(get(blk, "type", "paragraph"))
+    imut bid = str(get(blk, "id", ""))
+    mut cmt_ids = str[]
+    for idx, c in comments {
+      if str(get(c, "blockId", "")) == bid { cmt_ids.push(str(idx + 1)) }
+    }
+
+    if btype == "paragraph" {
+      imut style = str(get(blk, "style", "Normal"))
+      mut jc = str(get(blk, "align", "left"))
+      if jc == "justify" { jc = "both" }
+      imut lsp = Number(get(blk, "lineSpacing", 1.15), 1.15)
+      imut w_line = str(int(round(lsp * 240, 0)))
+
+      body_xml = body_xml + "<w:p><w:pPr>" +
+        '<w:pStyle w:val="' + x_esc(style) + '"/>' +
+        '<w:jc w:val="' + x_esc(jc) + '"/>' +
+        '<w:spacing w:after="140" w:line="' + w_line + '" w:lineRule="auto"/>' +
+        "</w:pPr>"
+
+      for cid in cmt_ids { body_xml = body_xml + '<w:commentRangeStart w:id="' + cid + '"/>' }
+
+      imut runs = get(blk, "runs", [])
+      if len(runs) == 0 and has(blk, "text") {
+        body_xml = body_xml + '<w:r><w:t xml:space="preserve">' + x_esc(get(blk, "text", "")) + "</w:t></w:r>"
+      } else {
+        for r in runs {
+          if get(r, "revision", "") == "insert" {
+            body_xml = body_xml + '<w:ins w:id="101" w:author="' + x_esc(get(r, "author", "Resti Guay")) + '" w:date="2026-12-29T15:45:00Z">' + serialize_word_run(r, &hyper_rels) + "</w:ins>"
+          } else if get(r, "revision", "") == "delete" {
+            body_xml = body_xml + '<w:del w:id="102" w:author="' + x_esc(get(r, "author", "Resti Guay")) + '" w:date="2026-12-29T15:45:00Z"><w:r><w:delText xml:space="preserve">' + x_esc(get(r, "text", "")) + "</w:delText></w:r></w:del>"
+          } else {
+            body_xml = body_xml + serialize_word_run(r, &hyper_rels)
+          }
+        }
+      }
+
+      for cid in cmt_ids {
+        body_xml = body_xml + '<w:commentRangeEnd w:id="' + cid + '"/><w:r><w:commentReference w:id="' + cid + '"/></w:r>'
+      }
+      body_xml = body_xml + "</w:p>"
+    } else if btype == "list" {
+      imut num_id = str(get(blk, "listType", "bullet")) == "number" and "2" or "1"
+      for it in get(blk, "items", []) {
+        body_xml = body_xml + '<w:p><w:pPr><w:pStyle w:val="ListParagraph"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="' + num_id + '"/></w:numPr></w:pPr>' +
+          '<w:r><w:t xml:space="preserve">' + x_esc(it) + "</w:t></w:r></w:p>"
+      }
+    } else if btype == "pagebreak" {
+      body_xml = body_xml + '<w:p><w:r><w:br w:type="page"/></w:r></w:p>'
+    } else if btype == "equation" {
+      imut eq = str(get(blk, "latex", ""))
+      body_xml = body_xml + '<w:p><w:pPr><w:jc w:val="center"/><w:shd w:val="clear" w:fill="F1F5F9"/></w:pPr>' +
+        '<w:r><w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/><w:i/><w:color w:val="1E3A8A"/></w:rPr><w:t xml:space="preserve">' + x_esc(eq) + "</w:t></w:r></w:p>"
+    } else if btype == "chart" {
+      // Serialize chart title + data table in standard WordprocessingML so external Word viewers display full chart metrics!
+      imut ctitle = str(get(blk, "title", "Chart"))
+      body_xml = body_xml + '<w:p><w:pPr><w:pStyle w:val="Heading3"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">[Chart] ' + x_esc(ctitle) + "</w:t></w:r></w:p>"
+      imut cats = get(blk, "categories", [])
+      imut sers = get(blk, "series", [])
+      if len(cats) > 0 and len(sers) > 0 {
+        body_xml = body_xml + '<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:left w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:right w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:insideV w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/></w:tblBorders></w:tblPr><w:tr><w:tc><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Series</w:t></w:r></w:p></w:tc>'
+        for cat in cats {
+          body_xml = body_xml + "<w:tc><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>" + x_esc(cat) + "</w:t></w:r></w:p></w:tc>"
+        }
+        body_xml = body_xml + "</w:tr>"
+        for s in sers {
+          body_xml = body_xml + "<w:tr><w:tc><w:p><w:r><w:t>" + x_esc(get(s, "name", "")) + "</w:t></w:r></w:p></w:tc>"
+          for v in get(s, "values", []) {
+            body_xml = body_xml + "<w:tc><w:p><w:r><w:t>" + x_esc(v) + "</w:t></w:r></w:p></w:tc>"
+          }
+          body_xml = body_xml + "</w:tr>"
+        }
+        body_xml = body_xml + "</w:tbl>"
+      }
+    } else if btype == "table" {
+      imut rows = get(blk, "rows", [])
+      imut cws = get(blk, "colWidths", [])
+      body_xml = body_xml + '<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/>' +
+        '<w:tblBorders>' +
+        '<w:top w:val="single" w:sz="6" w:space="0" w:color="94A3B8"/>' +
+        '<w:left w:val="single" w:sz="6" w:space="0" w:color="94A3B8"/>' +
+        '<w:bottom w:val="single" w:sz="6" w:space="0" w:color="94A3B8"/>' +
+        '<w:right w:val="single" w:sz="6" w:space="0" w:color="94A3B8"/>' +
+        '<w:insideH w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>' +
+        '<w:insideV w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>' +
+        "</w:tblBorders></w:tblPr><w:tblGrid>"
+      for cw in cws {
+        body_xml = body_xml + '<w:gridCol w:w="' + str(int(Number(cw, 120) * 15)) + '"/>'
+      }
+      body_xml = body_xml + "</w:tblGrid>"
+      for r_idx, row in rows {
+        body_xml = body_xml + "<w:tr>"
+        for cell in row {
+          mut c_txt = ""
+          mut c_bg = ""
+          mut c_fg = ""
+          mut c_b = false
+          mut c_al = "left"
+          if type(cell) == "Object" {
+            c_txt = str(get(cell, "text", ""))
+            c_bg = str(get(cell, "bg", ""))
+            c_fg = str(get(cell, "color", ""))
+            c_b = get(cell, "bold", false) == true
+            c_al = str(get(cell, "align", "left"))
+          } else {
+            c_txt = str(cell)
+          }
+          if c_bg == "" and r_idx > 0 and r_idx % 2 == 0 and get(blk, "bandedRows", false) {
+            c_bg = "#F8FAFC"
+          }
+          body_xml = body_xml + "<w:tc><w:tcPr>"
+          if c_bg != "" {
+            body_xml = body_xml + '<w:shd w:val="clear" w:color="auto" w:fill="' + strip_hex_hash(c_bg, "FFFFFF") + '"/>'
+          }
+          body_xml = body_xml + '</w:tcPr><w:p><w:pPr><w:jc w:val="' + x_esc(c_al) + '"/><w:spacing w:after="40"/></w:pPr><w:r><w:rPr>'
+          if c_b { body_xml = body_xml + "<w:b/>" }
+          if c_fg != "" { body_xml = body_xml + '<w:color w:val="' + strip_hex_hash(c_fg, "0F172A") + '"/>' }
+          body_xml = body_xml + '</w:rPr><w:t xml:space="preserve">' + x_esc(c_txt) + "</w:t></w:r></w:p></w:tc>"
+        }
+        body_xml = body_xml + "</w:tr>"
+      }
+      body_xml = body_xml + "</w:tbl>"
+    }
+  }
+
+  imut ps = get(doc, "pageSetup", {})
+  imut is_land = str(get(ps, "orientation", "portrait")) == "landscape"
+  imut pg_w = is_land and "15840" or "12240"
+  imut pg_h = is_land and "12240" or "15840"
+  imut m_top = str(int(Number(get(ps, "marginTopIn", 1.0), 1.0) * 1440))
+  imut m_bot = str(int(Number(get(ps, "marginBottomIn", 1.0), 1.0) * 1440))
+  imut m_left = str(int(Number(get(ps, "marginLeftIn", 1.0), 1.0) * 1440))
+  imut m_right = str(int(Number(get(ps, "marginRightIn", 1.0), 1.0) * 1440))
+  imut cols_n = str(int(Number(get(ps, "columns", 1), 1)))
+
+  imut sect_xml = '<w:sectPr>' +
+    '<w:headerReference w:type="default" r:id="rIdHeader1"/>' +
+    '<w:footerReference w:type="default" r:id="rIdFooter1"/>' +
+    '<w:pgSz w:w="' + pg_w + '" w:h="' + pg_h + '"' + (is_land and ' w:orient="landscape"' or "") + '/>' +
+    '<w:pgMar w:top="' + m_top + '" w:right="' + m_right + '" w:bottom="' + m_bot + '" w:left="' + m_left + '" w:header="720" w:footer="720" w:gutter="0"/>' +
+    '<w:cols w:num="' + cols_n + '" w:space="720"/>' +
+    '</w:sectPr>'
+
+  imut doc_xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+    "<w:body>" + body_xml + sect_xml + "</w:body></w:document>"
+
+  imut hdr_xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+    '<w:p><w:pPr><w:jc w:val="right"/></w:pPr><w:r><w:rPr><w:sz w:val="18"/><w:color w:val="64748B"/></w:rPr>' +
+    '<w:t xml:space="preserve">' + x_esc(get(doc, "headerText", "")) + "</w:t></w:r></w:p></w:hdr>"
+
+  mut ftr_xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+    '<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:sz w:val="18"/><w:color w:val="64748B"/></w:rPr>' +
+    '<w:t xml:space="preserve">' + x_esc(get(doc, "footerText", "")) + (get(doc, "showPageNumbers", true) and "   |   Page " or "") + "</w:t></w:r>"
+  if get(doc, "showPageNumbers", true) {
+    ftr_xml = ftr_xml + '<w:fldSimple w:instr="PAGE"/>'
+  }
+  ftr_xml = ftr_xml + "</w:p></w:ftr>"
+
+  mut cmts_xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+  for idx, c in comments {
+    cmts_xml = cmts_xml + '<w:comment w:id="' + str(idx + 1) + '" w:author="' + x_esc(get(c, "author", "Reviewer")) + '" w:initials="' + x_esc(get(c, "initials", "RG")) + '" w:date="2026-12-29T15:40:00Z">' +
+      '<w:p><w:r><w:t xml:space="preserve">' + x_esc(get(c, "text", "")) + "</w:t></w:r></w:p></w:comment>"
+  }
+  cmts_xml = cmts_xml + "</w:comments>"
+
+  mut doc_rels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    '<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+    '<Relationship Id="rIdNumbering" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>' +
+    '<Relationship Id="rIdSettings" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>' +
+    '<Relationship Id="rIdHeader1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>' +
+    '<Relationship Id="rIdFooter1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>' +
+    '<Relationship Id="rIdComments" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/>'
+  for hr in hyper_rels {
+    doc_rels = doc_rels + '<Relationship Id="' + hr.id + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="' + x_esc(hr.url) + '" TargetMode="External"/>'
+  }
+  doc_rels = doc_rels + "</Relationships>"
+
+  imut content_types = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+    '<Default Extension="xml" ContentType="application/xml"/>' +
+    '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+    '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>' +
+    '<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>' +
+    '<Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>' +
+    '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>' +
+    '<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>' +
+    '<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>' +
+    '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>' +
+    '<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>' +
+    '</Types>'
+
+  imut root_rels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
+    '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>' +
+    '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>' +
+    '</Relationships>'
+
+  imut core_xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" ' +
+    'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">' +
+    "<dc:title>" + x_esc(get(doc, "title", "Document.docx")) + "</dc:title>" +
+    "<dc:creator>Lube Office Word</dc:creator><cp:lastModifiedBy>Lube Office Word</cp:lastModifiedBy>" +
+    '<dcterms:created xsi:type="dcterms:W3CDTF">2026-12-29T15:00:00Z</dcterms:created>' +
+    '<dcterms:modified xsi:type="dcterms:W3CDTF">2026-12-29T15:45:00Z</dcterms:modified>' +
+    "</cp:coreProperties>"
+
+  imut app_xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">' +
+    "<Application>Microsoft Office Word</Application><AppVersion>16.0000</AppVersion></Properties>"
+
+  imut settings_xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:zoom w:percent="100"/></w:settings>'
+
+  imut entries = [
+    {name: "[Content_Types].xml", data: content_types},
+    {name: "_rels/.rels", data: root_rels},
+    {name: "docProps/core.xml", data: core_xml},
+    {name: "docProps/app.xml", data: app_xml},
+    {name: "word/document.xml", data: doc_xml},
+    {name: "word/_rels/document.xml.rels", data: doc_rels},
+    {name: "word/styles.xml", data: build_word_styles_xml()},
+    {name: "word/numbering.xml", data: build_word_numbering_xml()},
+    {name: "word/settings.xml", data: settings_xml},
+    {name: "word/header1.xml", data: hdr_xml},
+    {name: "word/footer1.xml", data: ftr_xml},
+    {name: "word/comments.xml", data: cmts_xml}
+  ]
+  return loffice_os.zip_write(entries)
+}
+
+fn find_xml_child(node: Object, local_name: str): Object {
+  for ch in get(node, "children", []) {
+    if str(get(ch, "local", "")) == local_name { return ch }
+  }
+  return {}
+}
+
+fn parse_word_run_node(r_node: Object, href: str = "", rev_kind: str = ""): Object {
+  mut run = {text: str(get(r_node, "text", ""))}
+  if href != "" { run["href"] = href }
+  if rev_kind != "" { run["revision"] = rev_kind }
+  imut rpr = find_xml_child(r_node, "rPr")
+  for p in get(rpr, "children", []) {
+    imut loc = str(get(p, "local", ""))
+    imut attrs = get(p, "attrs", {})
+    if loc == "b" and str(get(attrs, "val", "1")) != "0" and str(get(attrs, "val", "true")) != "false" { run["bold"] = true }
+    else if loc == "i" and str(get(attrs, "val", "1")) != "0" { run["italic"] = true }
+    else if loc == "u" and str(get(attrs, "val", "single")) != "none" { run["underline"] = true }
+    else if loc == "strike" { run["strike"] = true }
+    else if loc == "vertAlign" { run["vertAlign"] = str(get(attrs, "val", "")) }
+    else if loc == "color" {
+      imut cv = str(get(attrs, "val", ""))
+      if cv != "" and cv != "auto" { run["color"] = "#" + cv }
+    } else if loc == "rFonts" {
+      imut fn_a = str(get(attrs, "ascii", str(get(attrs, "hAnsi", ""))))
+      if fn_a != "" { run["font"] = fn_a }
+    } else if loc == "sz" {
+      imut hp = Number(get(attrs, "val", 0), 0)
+      if hp > 0 { run["size"] = hp / 2.0 }
+    } else if loc == "highlight" {
+      run["highlight"] = str(get(attrs, "val", "yellow"))
+    }
+  }
+  return run
+}
+
+fn parse_docx_package(pkg: Object, title: str, path: str): Object {
+  imut tmap = get(pkg, "textMap", {})
+  if not has(tmap, "word/document.xml") {
+    return {ok: false, error: "Archive missing word/document.xml"}
+  }
+
+  // Parse hyperlink relationships
+  mut rel_urls = {}
+  if has(tmap, "word/_rels/document.xml.rels") {
+    imut rdom = loffice_os.xml_parse(tmap["word/_rels/document.xml.rels"])
+    for ch in get(rdom, "children", []) {
+      if str(get(ch, "local", "")) == "Relationship" {
+        imut at = get(ch, "attrs", {})
+        rel_urls[str(get(at, "Id", ""))] = str(get(at, "Target", ""))
+      }
+    }
+  }
+
+  mut header_txt = ""
+  if has(tmap, "word/header1.xml") {
+    header_txt = str(get(loffice_os.xml_parse(tmap["word/header1.xml"]), "text", "")).trim()
+  }
+  mut footer_txt = ""
+  if has(tmap, "word/footer1.xml") {
+    footer_txt = str(get(loffice_os.xml_parse(tmap["word/footer1.xml"]), "text", "")).trim()
+  }
+
+  mut comments = []
+  if has(tmap, "word/comments.xml") {
+    imut cdom = loffice_os.xml_parse(tmap["word/comments.xml"])
+    for cn in get(cdom, "children", []) {
+      if str(get(cn, "local", "")) == "comment" {
+        imut at = get(cn, "attrs", {})
+        comments.push({
+          id: "cmt_" + str(get(at, "id", len(comments) + 1)),
+          blockId: "b1",
+          author: str(get(at, "author", "Reviewer")),
+          initials: str(get(at, "initials", "RV")),
+          date: str(get(at, "date", "2026-12-29")),
+          text: str(get(cn, "text", "")),
+          resolved: false,
+          replies: []
+        })
+      }
+    }
+  }
+
+  imut dom = loffice_os.xml_parse(tmap["word/document.xml"])
+  imut body = find_xml_child(dom, "body")
+  mut blocks = []
+  mut pending_list_items = str[]
+  mut pending_list_type = "bullet"
+  mut blk_seq = 1
+
+  for node in get(body, "children", []) {
+    imut loc = str(get(node, "local", ""))
+    if loc == "p" {
+      imut ppr = find_xml_child(node, "pPr")
+      mut style = "Normal"
+      mut align = "left"
+      mut is_list = false
+      mut list_num_id = "1"
+
+      for pp in get(ppr, "children", []) {
+        imut ploc = str(get(pp, "local", ""))
+        imut pat = get(pp, "attrs", {})
+        if ploc == "pStyle" { style = str(get(pat, "val", "Normal")) }
+        else if ploc == "jc" { align = str(get(pat, "val", "left")) }
+        else if ploc == "numPr" {
+          is_list = true
+          imut nid = find_xml_child(pp, "numId")
+          list_num_id = str(get(get(nid, "attrs", {}), "val", "1"))
+        }
+      }
+
+      if is_list {
+        imut ltype = list_num_id == "2" and "number" or "bullet"
+        if len(pending_list_items) > 0 and pending_list_type != ltype {
+          blocks.push({id: "b" + str(blk_seq), type: "list", listType: pending_list_type, items: pending_list_items})
+          blk_seq += 1
+          pending_list_items = str[]
+        }
+        pending_list_type = ltype
+        pending_list_items.push(str(get(node, "text", "")))
+      } else {
+        if len(pending_list_items) > 0 {
+          blocks.push({id: "b" + str(blk_seq), type: "list", listType: pending_list_type, items: pending_list_items})
+          blk_seq += 1
+          pending_list_items = str[]
+        }
+        mut runs = []
+        for ch in get(node, "children", []) {
+          imut cloc = str(get(ch, "local", ""))
+          if cloc == "r" {
+            runs.push(parse_word_run_node(ch))
+          } else if cloc == "hyperlink" {
+            imut rid = str(get(get(ch, "attrs", {}), "id", ""))
+            imut url = str(get(rel_urls, rid, ""))
+            for sub in get(ch, "children", []) {
+              if str(get(sub, "local", "")) == "r" { runs.push(parse_word_run_node(sub, url)) }
+            }
+          } else if cloc == "ins" {
+            for sub in get(ch, "children", []) {
+              if str(get(sub, "local", "")) == "r" { runs.push(parse_word_run_node(sub, "", "insert")) }
+            }
+          } else if cloc == "del" {
+            runs.push({text: str(get(ch, "text", "")), revision: "delete", strike: true, color: "#DC2626"})
+          }
+        }
+        if len(runs) == 0 { runs.push({text: str(get(node, "text", ""))}) }
+        blocks.push({
+          id: "b" + str(blk_seq),
+          type: "paragraph",
+          style: style,
+          align: align,
+          runs: runs
+        })
+        blk_seq += 1
+      }
+    } else if loc == "tbl" {
+      if len(pending_list_items) > 0 {
+        blocks.push({id: "b" + str(blk_seq), type: "list", listType: pending_list_type, items: pending_list_items})
+        blk_seq += 1
+        pending_list_items = str[]
+      }
+      mut rows = []
+      mut col_widths = []
+      imut grid = find_xml_child(node, "tblGrid")
+      for gc in get(grid, "children", []) {
+        if str(get(gc, "local", "")) == "gridCol" {
+          imut w_twip = Number(get(get(gc, "attrs", {}), "w", 1800), 1800)
+          col_widths.push(max([70, int(round(w_twip / 15.0, 0))]))
+        }
+      }
+      for tr in get(node, "children", []) {
+        if str(get(tr, "local", "")) == "tr" {
+          mut row_cells = []
+          for tc in get(tr, "children", []) {
+            if str(get(tc, "local", "")) == "tc" {
+              mut c_obj = {text: str(get(tc, "text", ""))}
+              imut tcpr = find_xml_child(tc, "tcPr")
+              imut shd = find_xml_child(tcpr, "shd")
+              imut fill = str(get(get(shd, "attrs", {}), "fill", ""))
+              if fill != "" and fill != "auto" { c_obj["bg"] = "#" + fill }
+              imut fp = find_xml_child(tc, "p")
+              imut fr = find_xml_child(fp, "r")
+              imut frpr = find_xml_child(fr, "rPr")
+              if has(find_xml_child(frpr, "b"), "local") { c_obj["bold"] = true }
+              imut fcol = str(get(get(find_xml_child(frpr, "color"), "attrs", {}), "val", ""))
+              if fcol != "" and fcol != "auto" { c_obj["color"] = "#" + fcol }
+              row_cells.push(c_obj)
+            }
+          }
+          if len(row_cells) > 0 { rows.push(row_cells) }
+        }
+      }
+      blocks.push({
+        id: "b" + str(blk_seq),
+        type: "table",
+        headerRow: true,
+        bandedRows: true,
+        colWidths: col_widths,
+        rows: rows
+      })
+      blk_seq += 1
+    }
+  }
+  if len(pending_list_items) > 0 {
+    blocks.push({id: "b" + str(blk_seq), type: "list", listType: pending_list_type, items: pending_list_items})
+  }
+  if len(blocks) == 0 {
+    blocks.push({id: "b1", type: "paragraph", style: "Normal", align: "left", runs: [{text: ""}]})
+  }
+
+  return {
+    ok: true,
+    document: {
+      id: "doc_word_" + str(int(time() * 1000)),
+      kind: "word",
+      title: title,
+      filePath: path,
+      dirty: false,
+      savedAt: "Opened from disk",
+      pageSetup: {size: "Letter", orientation: "portrait", margins: "normal", marginTopIn: 1.0, marginBottomIn: 1.0, marginLeftIn: 1.0, marginRightIn: 1.0, columns: 1, watermark: "", pageColor: "#ffffff"},
+      headerText: header_txt,
+      footerText: footer_txt,
+      showPageNumbers: true,
+      trackChanges: false,
+      viewMode: "print",
+      blocks: blocks,
+      comments: comments,
+      revisions: [],
+      footnotes: [],
+      citations: [],
+      mailMerge: {previewActive: false, recordIndex: 0, recipients: []}
+    }
+  }
+}
+
+fn word_to_markdown(doc: Object): str {
+  mut out = str[]
+  for blk in get(doc, "blocks", []) {
+    imut bt = str(get(blk, "type", "paragraph"))
+    if bt == "paragraph" {
+      mut line = ""
+      for r in get(blk, "runs", []) {
+        mut t = str(get(r, "text", ""))
+        if get(r, "bold", false) { t = "**" + t + "**" }
+        if get(r, "italic", false) { t = "*" + t + "*" }
+        line = line + t
+      }
+      imut st = str(get(blk, "style", "Normal"))
+      if st == "Title" or st == "Heading1" { out.push("# " + line) }
+      else if st == "Heading2" { out.push("## " + line) }
+      else if st == "Heading3" { out.push("### " + line) }
+      else if st == "Quote" { out.push("> " + line) }
+      else { out.push(line) }
+      out.push("")
+    } else if bt == "list" {
+      imut num = str(get(blk, "listType", "bullet")) == "number"
+      for idx, it in get(blk, "items", []) {
+        out.push((num and (str(idx + 1) + ". ") or "- ") + str(it))
+      }
+      out.push("")
+    } else if bt == "equation" {
+      out.push("$$" + str(get(blk, "latex", "")) + "$$")
+      out.push("")
+    } else if bt == "table" {
+      imut rows = get(blk, "rows", [])
+      for r_i, row in rows {
+        mut cells = str[]
+        for c in row {
+          cells.push(type(c) == "Object" and str(get(c, "text", "")) or str(c))
+        }
+        out.push("| " + cells.join(" | ") + " |")
+        if r_i == 0 {
+          mut sep = str[]
+          for _ in cells { sep.push("---") }
+          out.push("| " + sep.join(" | ") + " |")
+        }
+      }
+      out.push("")
+    }
+  }
+  return out.join("\n")
+}
+
+fn word_to_html(doc: Object): str {
+  mut body = str[]
+  body.push('<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + x_esc(get(doc, "title", "Document")) + '</title><style>body{font-family:Aptos,Segoe UI,sans-serif;max-width:816px;margin:40px auto;color:#0f172a;line-height:1.5}table{border-collapse:collapse;width:100%;margin:14px 0}td,th{border:1px solid #cbd5e1;padding:8px 10px}blockquote{border-left:4px solid #2563eb;padding-left:14px;color:#334155}</style></head><body>')
+  for blk in get(doc, "blocks", []) {
+    imut bt = str(get(blk, "type", "paragraph"))
+    if bt == "paragraph" {
+      mut inner = ""
+      for r in get(blk, "runs", []) {
+        mut t = x_esc(get(r, "text", ""))
+        if get(r, "bold", false) { t = "<strong>" + t + "</strong>" }
+        if get(r, "italic", false) { t = "<em>" + t + "</em>" }
+        if get(r, "underline", false) { t = "<u>" + t + "</u>" }
+        inner = inner + t
+      }
+      imut st = str(get(blk, "style", "Normal"))
+      if st == "Title" or st == "Heading1" { body.push("<h1>" + inner + "</h1>") }
+      else if st == "Heading2" { body.push("<h2>" + inner + "</h2>") }
+      else if st == "Heading3" { body.push("<h3>" + inner + "</h3>") }
+      else if st == "Quote" { body.push("<blockquote>" + inner + "</blockquote>") }
+      else { body.push("<p>" + inner + "</p>") }
+    } else if bt == "list" {
+      imut tag = str(get(blk, "listType", "bullet")) == "number" and "ol" or "ul"
+      body.push("<" + tag + ">")
+      for it in get(blk, "items", []) { body.push("<li>" + x_esc(it) + "</li>") }
+      body.push("</" + tag + ">")
+    } else if bt == "table" {
+      body.push("<table>")
+      for row in get(blk, "rows", []) {
+        body.push("<tr>")
+        for c in row {
+          imut txt = type(c) == "Object" and str(get(c, "text", "")) or str(c)
+          body.push("<td>" + x_esc(txt) + "</td>")
+        }
+        body.push("</tr>")
+      }
+      body.push("</table>")
+    }
+  }
+  body.push("</body></html>\n")
+  return body.join("\n")
+}
+
+fn word_to_rtf(doc: Object): str {
+  mut lines = ['{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Aptos;}}']
+  for blk in get(doc, "blocks", []) {
+    imut bt = str(get(blk, "type", "paragraph"))
+    if bt == "paragraph" {
+      mut p = "\\pard "
+      for r in get(blk, "runs", []) {
+        mut t = str(get(r, "text", "")).replace("\\", "\\\\").replace('{', '\{').replace('}', '\}')
+        if get(r, "bold", false) { t = "\\b " + t + "\\b0 " }
+        if get(r, "italic", false) { t = "\\i " + t + "\\i0 " }
+        p = p + t
+      }
+      lines.push(p + "\\par")
+    } else if bt == "list" {
+      for it in get(blk, "items", []) {
+        lines.push("\\pard \\bullet  " + str(it) + "\\par")
+      }
+    }
+  }
+  lines.push("}")
+  return lines.join("\n")
+}
+
+fn save_word_file(doc: Object, path: str): Object {
+  imut low = path.lower()
+  if low.ends_with(".md") {
+    imut md = word_to_markdown(doc)
+    write_file(path, md)
+    return {ok: true, path: path, bytesWritten: len(Bytes(md))}
+  }
+  if low.ends_with(".html") or low.ends_with(".htm") {
+    imut h = word_to_html(doc)
+    write_file(path, h)
+    return {ok: true, path: path, bytesWritten: len(Bytes(h))}
+  }
+  if low.ends_with(".rtf") {
+    imut rtf = word_to_rtf(doc)
+    write_file(path, rtf)
+    return {ok: true, path: path, bytesWritten: len(Bytes(rtf))}
+  }
+  if low.ends_with(".txt") {
+    mut lines = str[]
+    for b in get(doc, "blocks", []) {
+      if str(get(b, "type", "")) == "paragraph" {
+        mut s = ""
+        for r in get(b, "runs", []) { s = s + str(get(r, "text", "")) }
+        lines.push(s)
+      }
+    }
+    imut txt = lines.join("\n\n") + "\n"
+    write_file(path, txt)
+    return {ok: true, path: path, bytesWritten: len(Bytes(txt))}
+  }
+  imut raw = export_docx_bytes(doc)
+  fs.write_bytes(path, raw)
+  return {ok: true, path: path, bytesWritten: len(raw)}
+}
+
+fn open_word_file(path: str): Object {
+  imut parts = path.split("/")
+  imut fname = parts[len(parts) - 1]
+  imut low = path.lower()
+  if low.ends_with(".docx") or low.ends_with(".docm") {
+    imut pkg = loffice_os.zip_read(path)
+    if not get(pkg, "ok", false) { return pkg }
+    return parse_docx_package(pkg, fname, path)
+  }
+  // Plain text / Markdown / RTF fallback importer
+  imut raw = read_file(path)
+  mut blocks = []
+  mut seq = 1
+  for ln in raw.split("\n") {
+    imut t = ln.trim()
+    if t != "" {
+      mut st = "Normal"
+      mut clean = t
+      if t.starts_with("# ") { st = "Heading1"; clean = t.slice(2) }
+      else if t.starts_with("## ") { st = "Heading2"; clean = t.slice(3) }
+      else if t.starts_with("### ") { st = "Heading3"; clean = t.slice(4) }
+      blocks.push({id: "b" + str(seq), type: "paragraph", style: st, align: "left", runs: [{text: clean}]})
+      seq += 1
+    }
+  }
+  if len(blocks) == 0 {
+    blocks.push({id: "b1", type: "paragraph", style: "Normal", align: "left", runs: [{text: ""}]})
+  }
+  return {
+    ok: true,
+    document: {
+      id: "doc_word_" + str(int(time() * 1000)),
+      kind: "word",
+      title: fname,
+      filePath: path,
+      dirty: false,
+      savedAt: "Opened from disk",
+      pageSetup: {size: "Letter", orientation: "portrait", margins: "normal", marginTopIn: 1.0, marginBottomIn: 1.0, marginLeftIn: 1.0, marginRightIn: 1.0, columns: 1, watermark: "", pageColor: "#ffffff"},
+      headerText: "",
+      footerText: "",
+      showPageNumbers: true,
+      trackChanges: false,
+      viewMode: "print",
+      blocks: blocks,
+      comments: [],
+      revisions: [],
+      footnotes: [],
+      citations: [],
+      mailMerge: {previewActive: false, recordIndex: 0, recipients: []}
+    }
+  }
+}

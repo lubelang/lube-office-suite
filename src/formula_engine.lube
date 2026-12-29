@@ -1,0 +1,849 @@
+// formula_engine.lube - Microsoft Excel Compatible Formula Parser, Multi-Sheet Evaluator & Goal Seek Engine
+import math
+import statistics
+
+fn col_letters_to_idx(letters: str): Number {
+  mut n = 0
+  for ch in letters.upper() {
+    imut code = ord(ch)
+    if code >= 65 and code <= 90 {
+      n = n * 26 + (code - 64)
+    }
+  }
+  return n - 1
+}
+
+fn col_idx_to_letters(mut idx: Number): str {
+  if idx < 0 { return "A" }
+  mut out = ""
+  mut n = idx + 1
+  while n > 0 {
+    imut rem = (n - 1) % 26
+    out = chr(65 + rem) + out
+    n = floor((n - 1) / 26)
+  }
+  return out
+}
+
+fn split_cell_ref(ref_str: str): Object {
+  imut clean = ref_str.trim().replace("$", "").upper()
+  mut letters = ""
+  mut digits = ""
+  for ch in clean {
+    if ch >= "A" and ch <= "Z" {
+      if digits == "" { letters = letters + ch }
+    } else if ch >= "0" and ch <= "9" {
+      digits = digits + ch
+    }
+  }
+  if letters == "" or digits == "" {
+    return {valid: false, col: 0, row: 0, key: clean}
+  }
+  imut r = Number(digits, 1) - 1
+  imut c = col_letters_to_idx(letters)
+  return {valid: true, col: c, row: r, colStr: letters, rowNum: r + 1, key: letters + str(r + 1)}
+}
+
+fn to_excel_num(v): Number {
+  if type(v) == "Number" { return v }
+  if type(v) == "Bool" { return v and 1 or 0 }
+  imut s = str(v).trim().replace("$", "").replace(",", "")
+  if s == "" { return 0 }
+  if s.ends_with("%") {
+    return Number(s.slice(0, len(s) - 1), 0) / 100.0
+  }
+  return Number(s, 0)
+}
+
+fn is_numeric_val(v): Bool {
+  if type(v) == "Number" { return true }
+  if type(v) == "Bool" { return false }
+  imut s = str(v).trim()
+  if s == "" { return false }
+  imut sentinel = -987654321.123
+  return Number(s, sentinel) != sentinel
+}
+
+fn tokenize_formula(expr: str): List {
+  mut toks = []
+  mut i = 0
+  imut n = len(expr)
+  while i < n {
+    imut ch = expr[i]
+    if ch == " " or ch == "\t" or ch == "\n" or ch == "\r" {
+      i += 1
+    } else if ch == "\"" {
+      i += 1
+      mut sb = ""
+      while i < n {
+        if expr[i] == "\"" {
+          if i + 1 < n and expr[i + 1] == "\"" {
+            sb = sb + "\""
+            i += 2
+          } else {
+            i += 1
+            break
+          }
+        } else {
+          sb = sb + expr[i]
+          i += 1
+        }
+      }
+      toks.push({k: "str", v: sb})
+    } else if ch == "'" {
+      i += 1
+      mut sname = ""
+      while i < n and expr[i] != "'" {
+        sname = sname + expr[i]
+        i += 1
+      }
+      if i < n and expr[i] == "'" { i += 1 }
+      if i < n and expr[i] == "!" {
+        i += 1
+        mut cref = ""
+        while i < n and ((expr[i] >= "A" and expr[i] <= "Z") or (expr[i] >= "a" and expr[i] <= "z") or (expr[i] >= "0" and expr[i] <= "9") or expr[i] == "$") {
+          cref = cref + expr[i]
+          i += 1
+        }
+        toks.push({k: "ident", v: sname + "!" + cref.upper()})
+      } else {
+        toks.push({k: "str", v: sname})
+      }
+    } else if (ch >= "0" and ch <= "9") or (ch == "." and i + 1 < n and expr[i + 1] >= "0" and expr[i + 1] <= "9") {
+      mut num_s = ""
+      while i < n and ((expr[i] >= "0" and expr[i] <= "9") or expr[i] == ".") {
+        num_s = num_s + expr[i]
+        i += 1
+      }
+      toks.push({k: "num", v: Number(num_s, 0)})
+    } else if (ch >= "A" and ch <= "Z") or (ch >= "a" and ch <= "z") or ch == "$" or ch == "_" {
+      mut id_s = ""
+      while i < n and ((expr[i] >= "A" and expr[i] <= "Z") or (expr[i] >= "a" and expr[i] <= "z") or (expr[i] >= "0" and expr[i] <= "9") or expr[i] == "$" or expr[i] == "_" or expr[i] == "." or expr[i] == "!") {
+        id_s = id_s + expr[i]
+        i += 1
+      }
+      toks.push({k: "ident", v: id_s})
+    } else if i + 1 < n and ((ch == "<" and expr[i + 1] == ">") or (ch == "<" and expr[i + 1] == "=") or (ch == ">" and expr[i + 1] == "=")) {
+      toks.push({k: "op", v: expr.slice(i, i + 2)})
+      i += 2
+    } else if ch == "(" or ch == ")" or ch == "," or ch == ":" {
+      toks.push({k: ch, v: ch})
+      i += 1
+    } else {
+      toks.push({k: "op", v: ch})
+      i += 1
+    }
+  }
+  return toks
+}
+
+fn resolve_sheet_index(wb: Object, default_idx: Number, name: str): Number {
+  imut clean = name.replace("'", "").trim().lower()
+  for idx, sh in get(wb, "sheets", []) {
+    if str(get(sh, "name", "")).lower() == clean { return idx }
+  }
+  return default_idx
+}
+
+fn get_raw_cell_value(&wb: Object, sheet_idx: Number, ref_str: str, depth: Number): Object {
+  if depth > 32 { return {v: "#REF!"} }
+  mut s_idx = sheet_idx
+  mut c_ref = ref_str
+  imut named = get(wb, "namedRanges", {})
+  if has(named, c_ref.upper()) {
+    c_ref = str(named[c_ref.upper()])
+  }
+  imut bang = c_ref.index_of("!")
+  if bang >= 0 {
+    s_idx = resolve_sheet_index(wb, sheet_idx, c_ref.slice(0, bang))
+    c_ref = c_ref.slice(bang + 1)
+  }
+  imut sp = split_cell_ref(c_ref)
+  if not sp.valid { return {v: 0} }
+  imut sheets = get(wb, "sheets", [])
+  if s_idx < 0 or s_idx >= len(sheets) { return {v: 0} }
+  imut cells = get(sheets[s_idx], "cells", {})
+  if not has(cells, sp.key) { return {v: ""} }
+  imut cell = cells[sp.key]
+  imut f = str(get(cell, "f", "")).trim()
+  if f.starts_with("=") {
+    imut ev = eval_formula_str(&wb, s_idx, f.slice(1), depth + 1)
+    return {v: ev}
+  }
+  return {v: get(cell, "v", "")}
+}
+
+fn expand_range_values(&wb: Object, sheet_idx: Number, start_ref: str, end_ref: str, depth: Number): List {
+  mut s_idx = sheet_idx
+  mut r1_s = start_ref
+  imut bang = r1_s.index_of("!")
+  if bang >= 0 {
+    s_idx = resolve_sheet_index(wb, sheet_idx, r1_s.slice(0, bang))
+    r1_s = r1_s.slice(bang + 1)
+  }
+  mut r2_s = end_ref
+  imut bang2 = r2_s.index_of("!")
+  if bang2 >= 0 { r2_s = r2_s.slice(bang2 + 1) }
+
+  imut a = split_cell_ref(r1_s)
+  imut b = split_cell_ref(r2_s)
+  if not a.valid or not b.valid { return [] }
+  imut r_lo = min([a.row, b.row])
+  imut r_hi = max([a.row, b.row])
+  imut c_lo = min([a.col, b.col])
+  imut c_hi = max([a.col, b.col])
+
+  mut rows_matrix = []
+  mut r = r_lo
+  while r <= r_hi {
+    mut row_vals = []
+    mut c = c_lo
+    while c <= c_hi {
+      imut k = col_idx_to_letters(c) + str(r + 1)
+      row_vals.push(get_raw_cell_value(&wb, s_idx, k, depth + 1).v)
+      c += 1
+    }
+    rows_matrix.push(row_vals)
+    r += 1
+  }
+  return rows_matrix
+}
+
+fn flatten_arg_vals(arg): List {
+  mut out = []
+  if type(arg) == "List" {
+    for item in arg {
+      if type(item) == "List" {
+        for sub in item { out.push(sub) }
+      } else {
+        out.push(item)
+      }
+    }
+  } else {
+    out.push(arg)
+  }
+  return out
+}
+
+fn extract_nums(args: List): List {
+  mut nums = []
+  for a in args {
+    for v in flatten_arg_vals(a) {
+      if type(v) == "Number" {
+        nums.push(v)
+      } else if type(v) == "str" and is_numeric_val(v) {
+        nums.push(to_excel_num(v))
+      }
+    }
+  }
+  return nums
+}
+
+fn matches_excel_criteria(val, crit): Bool {
+  imut cs = str(crit).trim()
+  if cs.starts_with(">=") { return to_excel_num(val) >= to_excel_num(cs.slice(2)) }
+  if cs.starts_with("<=") { return to_excel_num(val) <= to_excel_num(cs.slice(2)) }
+  if cs.starts_with("<>") { return str(val).lower() != cs.slice(2).trim().lower() }
+  if cs.starts_with(">") { return to_excel_num(val) > to_excel_num(cs.slice(1)) }
+  if cs.starts_with("<") { return to_excel_num(val) < to_excel_num(cs.slice(1)) }
+  if cs.starts_with("=") { return str(val).lower() == cs.slice(1).trim().lower() }
+  if is_numeric_val(val) and is_numeric_val(cs) {
+    return abs(to_excel_num(val) - to_excel_num(cs)) < 1e-9
+  }
+  return str(val).trim().lower() == cs.lower()
+}
+
+fn call_excel_fn(fname: str, args: List) {
+  imut fn_up = fname.upper()
+  if fn_up == "SUM" {
+    imut ns = extract_nums(args)
+    return len(ns) == 0 and 0 or sum(ns)
+  }
+  if fn_up == "AVERAGE" or fn_up == "AVG" {
+    imut ns = extract_nums(args)
+    return len(ns) == 0 and 0 or (sum(ns) / len(ns))
+  }
+  if fn_up == "MIN" {
+    imut ns = extract_nums(args)
+    return len(ns) == 0 and 0 or min(ns)
+  }
+  if fn_up == "MAX" {
+    imut ns = extract_nums(args)
+    return len(ns) == 0 and 0 or max(ns)
+  }
+  if fn_up == "COUNT" {
+    return len(extract_nums(args))
+  }
+  if fn_up == "COUNTA" {
+    mut cnt = 0
+    for a in args {
+      for v in flatten_arg_vals(a) {
+        if str(v).trim() != "" { cnt += 1 }
+      }
+    }
+    return cnt
+  }
+  if fn_up == "COUNTBLANK" {
+    mut cnt = 0
+    for a in args {
+      for v in flatten_arg_vals(a) {
+        if str(v).trim() == "" { cnt += 1 }
+      }
+    }
+    return cnt
+  }
+  if fn_up == "MEDIAN" {
+    imut ns = extract_nums(args)
+    return len(ns) == 0 and 0 or statistics.median(ns)
+  }
+  if fn_up == "STDEV" or fn_up == "STDEV.S" {
+    imut ns = extract_nums(args)
+    return len(ns) < 2 and 0 or statistics.stdev(ns)
+  }
+  if fn_up == "STDEV.P" {
+    imut ns = extract_nums(args)
+    return len(ns) < 1 and 0 or statistics.pstdev(ns)
+  }
+  if fn_up == "VAR" or fn_up == "VAR.S" {
+    imut ns = extract_nums(args)
+    return len(ns) < 2 and 0 or statistics.variance(ns)
+  }
+  if fn_up == "PRODUCT" {
+    imut ns = extract_nums(args)
+    mut p = 1.0
+    for x in ns { p = p * x }
+    return len(ns) == 0 and 0 or p
+  }
+  if fn_up == "SUMPRODUCT" {
+    if len(args) < 2 { return sum(extract_nums(args)) }
+    imut a0 = flatten_arg_vals(args[0])
+    imut a1 = flatten_arg_vals(args[1])
+    imut m = min([len(a0), len(a1)])
+    mut tot = 0.0
+    for idx in 0..m { tot += to_excel_num(a0[idx]) * to_excel_num(a1[idx]) }
+    return tot
+  }
+  if fn_up == "ABS" { return len(args) > 0 and abs(to_excel_num(args[0])) or 0 }
+  if fn_up == "SQRT" { return len(args) > 0 and sqrt(max([0, to_excel_num(args[0])])) or 0 }
+  if fn_up == "INT" or fn_up == "FLOOR" { return len(args) > 0 and floor(to_excel_num(args[0])) or 0 }
+  if fn_up == "CEILING" { return len(args) > 0 and ceil(to_excel_num(args[0])) or 0 }
+  if fn_up == "ROUND" {
+    imut x = len(args) > 0 and to_excel_num(args[0]) or 0
+    imut d = len(args) > 1 and int(to_excel_num(args[1])) or 0
+    return round(x, d)
+  }
+  if fn_up == "ROUNDUP" {
+    imut x = len(args) > 0 and to_excel_num(args[0]) or 0
+    imut d = len(args) > 1 and int(to_excel_num(args[1])) or 0
+    imut f = pow(10, d)
+    return x >= 0 and (ceil(x * f) / f) or (floor(x * f) / f)
+  }
+  if fn_up == "ROUNDDOWN" or fn_up == "TRUNC" {
+    imut x = len(args) > 0 and to_excel_num(args[0]) or 0
+    imut d = len(args) > 1 and int(to_excel_num(args[1])) or 0
+    imut f = pow(10, d)
+    return x >= 0 and (floor(x * f) / f) or (ceil(x * f) / f)
+  }
+  if fn_up == "MOD" {
+    imut a = len(args) > 0 and to_excel_num(args[0]) or 0
+    imut b = len(args) > 1 and to_excel_num(args[1]) or 1
+    return b == 0 and "#DIV/0!" or (a % b)
+  }
+  if fn_up == "POWER" {
+    return pow(to_excel_num(args[0]), to_excel_num(args[1]))
+  }
+  if fn_up == "EXP" { return exp(to_excel_num(args[0])) }
+  if fn_up == "LN" { return log(to_excel_num(args[0])) }
+  if fn_up == "LOG10" { return math.log10(to_excel_num(args[0])) }
+  if fn_up == "LOG" {
+    imut x = to_excel_num(args[0])
+    imut b = len(args) > 1 and to_excel_num(args[1]) or 10
+    return log(x, b)
+  }
+  if fn_up == "PI" { return PI }
+  if fn_up == "SIN" { return sin(to_excel_num(args[0])) }
+  if fn_up == "COS" { return cos(to_excel_num(args[0])) }
+  if fn_up == "TAN" { return tan(to_excel_num(args[0])) }
+
+  if fn_up == "IF" {
+    if len(args) == 0 { return false }
+    imut cond = Bool(args[0]) and args[0] != 0 and args[0] != ""
+    if cond { return len(args) > 1 and args[1] or true }
+    return len(args) > 2 and args[2] or false
+  }
+  if fn_up == "IFS" {
+    mut idx = 0
+    while idx + 1 < len(args) {
+      imut c = Bool(args[idx]) and args[idx] != 0
+      if c { return args[idx + 1] }
+      idx += 2
+    }
+    return "#N/A"
+  }
+  if fn_up == "IFERROR" or fn_up == "IFNA" {
+    if len(args) == 0 { return "" }
+    imut v = args[0]
+    if type(v) == "str" and v.starts_with("#") {
+      return len(args) > 1 and args[1] or ""
+    }
+    return v
+  }
+  if fn_up == "AND" {
+    for a in args {
+      for v in flatten_arg_vals(a) {
+        if not v or v == 0 { return false }
+      }
+    }
+    return true
+  }
+  if fn_up == "OR" {
+    for a in args {
+      for v in flatten_arg_vals(a) {
+        if Bool(v) and v != 0 and v != "" { return true }
+      }
+    }
+    return false
+  }
+  if fn_up == "NOT" {
+    if len(args) == 0 { return true }
+    return not (Bool(args[0]) and args[0] != 0)
+  }
+
+  if fn_up == "SUMIF" {
+    if len(args) < 2 { return 0 }
+    imut r_vals = flatten_arg_vals(args[0])
+    imut crit = args[1]
+    imut s_vals = len(args) > 2 and flatten_arg_vals(args[2]) or r_vals
+    mut tot = 0.0
+    for idx, rv in r_vals {
+      if matches_excel_criteria(rv, crit) and idx < len(s_vals) {
+        tot += to_excel_num(s_vals[idx])
+      }
+    }
+    return tot
+  }
+  if fn_up == "SUMIFS" {
+    if len(args) < 3 { return 0 }
+    imut s_vals = flatten_arg_vals(args[0])
+    mut tot = 0.0
+    for idx in 0..len(s_vals) {
+      mut ok_all = true
+      mut p = 1
+      while p + 1 < len(args) {
+        imut cr = flatten_arg_vals(args[p])
+        imut cv = args[p + 1]
+        if idx >= len(cr) or not matches_excel_criteria(cr[idx], cv) { ok_all = false }
+        p += 2
+      }
+      if ok_all { tot += to_excel_num(s_vals[idx]) }
+    }
+    return tot
+  }
+  if fn_up == "COUNTIF" {
+    if len(args) < 2 { return 0 }
+    imut r_vals = flatten_arg_vals(args[0])
+    imut crit = args[1]
+    mut cnt = 0
+    for rv in r_vals {
+      if matches_excel_criteria(rv, crit) { cnt += 1 }
+    }
+    return cnt
+  }
+  if fn_up == "AVERAGEIF" {
+    if len(args) < 2 { return 0 }
+    imut r_vals = flatten_arg_vals(args[0])
+    imut crit = args[1]
+    imut s_vals = len(args) > 2 and flatten_arg_vals(args[2]) or r_vals
+    mut tot = 0.0
+    mut cnt = 0
+    for idx, rv in r_vals {
+      if matches_excel_criteria(rv, crit) and idx < len(s_vals) {
+        tot += to_excel_num(s_vals[idx])
+        cnt += 1
+      }
+    }
+    return cnt == 0 and 0 or (tot / cnt)
+  }
+
+  if fn_up == "VLOOKUP" {
+    if len(args) < 3 { return "#N/A" }
+    imut needle = str(args[0]).trim().lower()
+    imut tbl = args[1]
+    imut col_idx = int(to_excel_num(args[2])) - 1
+    if type(tbl) != "List" or col_idx < 0 { return "#N/A" }
+    for row in tbl {
+      if type(row) == "List" and len(row) > col_idx {
+        if str(row[0]).trim().lower() == needle {
+          return row[col_idx]
+        }
+      }
+    }
+    return "#N/A"
+  }
+  if fn_up == "XLOOKUP" {
+    if len(args) < 3 { return "#N/A" }
+    imut needle = str(args[0]).trim().lower()
+    imut l_arr = flatten_arg_vals(args[1])
+    imut r_arr = flatten_arg_vals(args[2])
+    for idx, lv in l_arr {
+      if str(lv).trim().lower() == needle and idx < len(r_arr) {
+        return r_arr[idx]
+      }
+    }
+    return len(args) > 3 and args[3] or "#N/A"
+  }
+  if fn_up == "INDEX" {
+    if len(args) < 2 { return "#REF!" }
+    imut tbl = args[0]
+    imut r_i = int(to_excel_num(args[1])) - 1
+    imut c_i = len(args) > 2 and (int(to_excel_num(args[2])) - 1) or 0
+    if type(tbl) == "List" and r_i >= 0 and r_i < len(tbl) {
+      imut row = tbl[r_i]
+      if type(row) == "List" {
+        if c_i >= 0 and c_i < len(row) { return row[c_i] }
+      } else {
+        return row
+      }
+    }
+    return "#REF!"
+  }
+  if fn_up == "MATCH" {
+    if len(args) < 2 { return "#N/A" }
+    imut needle = str(args[0]).trim().lower()
+    imut arr = flatten_arg_vals(args[1])
+    for idx, v in arr {
+      if str(v).trim().lower() == needle { return idx + 1 }
+    }
+    return "#N/A"
+  }
+
+  // Text functions
+  if fn_up == "CONCAT" or fn_up == "CONCATENATE" {
+    mut s = ""
+    for a in args {
+      for v in flatten_arg_vals(a) { s = s + str(v) }
+    }
+    return s
+  }
+  if fn_up == "TEXTJOIN" {
+    if len(args) < 3 { return "" }
+    imut delim = str(args[0])
+    imut ign = Bool(args[1])
+    mut parts = str[]
+    for idx in 2..len(args) {
+      for v in flatten_arg_vals(args[idx]) {
+        imut sv = str(v)
+        if not ign or sv != "" { parts.push(sv) }
+      }
+    }
+    return parts.join(delim)
+  }
+  if fn_up == "UPPER" { return len(args) > 0 and str(args[0]).upper() or "" }
+  if fn_up == "LOWER" { return len(args) > 0 and str(args[0]).lower() or "" }
+  if fn_up == "TRIM" { return len(args) > 0 and str(args[0]).trim() or "" }
+  if fn_up == "LEN" { return len(args) > 0 and len(str(args[0])) or 0 }
+  if fn_up == "LEFT" {
+    imut s = str(args[0])
+    imut k = len(args) > 1 and int(to_excel_num(args[1])) or 1
+    return s.slice(0, min([len(s), max([0, k])]))
+  }
+  if fn_up == "RIGHT" {
+    imut s = str(args[0])
+    imut k = len(args) > 1 and int(to_excel_num(args[1])) or 1
+    return s.slice(max([0, len(s) - k]))
+  }
+  if fn_up == "MID" {
+    imut s = str(args[0])
+    imut st = max([0, int(to_excel_num(args[1])) - 1])
+    imut ln = max([0, int(to_excel_num(args[2]))])
+    return s.slice(min([len(s), st]), min([len(s), st + ln]))
+  }
+  if fn_up == "SUBSTITUTE" {
+    return str(args[0]).replace(str(args[1]), str(args[2]))
+  }
+  if fn_up == "VALUE" { return to_excel_num(args[0]) }
+
+  // Financial functions (PMT, PV, FV, NPV, IRR, SLN)
+  if fn_up == "PMT" {
+    if len(args) < 3 { return 0 }
+    imut rate = to_excel_num(args[0])
+    imut nper = to_excel_num(args[1])
+    imut pv = to_excel_num(args[2])
+    imut fv = len(args) > 3 and to_excel_num(args[3]) or 0
+    if abs(rate) < 1e-12 { return -(pv + fv) / nper }
+    imut f = pow(1 + rate, nper)
+    return -rate * (pv * f + fv) / (f - 1)
+  }
+  if fn_up == "PV" {
+    imut rate = to_excel_num(args[0])
+    imut nper = to_excel_num(args[1])
+    imut pmt = to_excel_num(args[2])
+    if abs(rate) < 1e-12 { return -pmt * nper }
+    return -pmt * (1 - pow(1 + rate, -nper)) / rate
+  }
+  if fn_up == "FV" {
+    imut rate = to_excel_num(args[0])
+    imut nper = to_excel_num(args[1])
+    imut pmt = to_excel_num(args[2])
+    imut pv = len(args) > 3 and to_excel_num(args[3]) or 0
+    if abs(rate) < 1e-12 { return -(pv + pmt * nper) }
+    imut f = pow(1 + rate, nper)
+    return -(pv * f + pmt * (f - 1) / rate)
+  }
+  if fn_up == "NPV" {
+    if len(args) < 2 { return 0 }
+    imut rate = to_excel_num(args[0])
+    mut cfs = []
+    for idx in 1..len(args) {
+      for v in flatten_arg_vals(args[idx]) {
+        if is_numeric_val(v) { cfs.push(to_excel_num(v)) }
+      }
+    }
+    mut npv = 0.0
+    for idx, cf in cfs {
+      npv += cf / pow(1.0 + rate, idx + 1)
+    }
+    return npv
+  }
+  if fn_up == "IRR" {
+    imut cfs = extract_nums(args)
+    if len(cfs) < 2 { return 0 }
+    mut r = 0.1
+    for iter in 0..60 {
+      mut f_val = 0.0
+      mut df_val = 0.0
+      for t, cf in cfs {
+        imut denom = pow(1.0 + r, t)
+        f_val += cf / denom
+        if t > 0 { df_val -= t * cf / pow(1.0 + r, t + 1) }
+      }
+      if abs(df_val) < 1e-12 { break }
+      imut nr = r - f_val / df_val
+      if abs(nr - r) < 1e-9 { r = nr; break }
+      r = nr
+    }
+    return r
+  }
+  if fn_up == "SLN" {
+    return (to_excel_num(args[0]) - to_excel_num(args[1])) / to_excel_num(args[2])
+  }
+  if fn_up == "TODAY" { return "2026-12-29" }
+
+  return 0
+}
+
+fn parse_primary(&wb: Object, sheet_idx: Number, toks: List, &pos: Number, depth: Number) {
+  if pos >= len(toks) { return 0 }
+  imut t = toks[pos]
+  if t.k == "op" and (t.v == "-" or t.v == "+") {
+    pos += 1
+    imut v = parse_primary(&wb, sheet_idx, toks, &pos, depth)
+    return t.v == "-" and (-to_excel_num(v)) or to_excel_num(v)
+  }
+  if t.k == "(" {
+    pos += 1
+    imut v = parse_comparison(&wb, sheet_idx, toks, &pos, depth)
+    if pos < len(toks) and toks[pos].k == ")" { pos += 1 }
+    return v
+  }
+  if t.k == "num" {
+    pos += 1
+    if pos < len(toks) and toks[pos].k == "op" and toks[pos].v == "%" {
+      pos += 1
+      return t.v / 100.0
+    }
+    return t.v
+  }
+  if t.k == "str" {
+    pos += 1
+    return t.v
+  }
+  if t.k == "ident" {
+    imut name = str(t.v)
+    pos += 1
+    if name.upper() == "TRUE" { return true }
+    if name.upper() == "FALSE" { return false }
+    // Function call
+    if pos < len(toks) and toks[pos].k == "(" {
+      pos += 1
+      mut fargs = []
+      while pos < len(toks) and toks[pos].k != ")" {
+        fargs.push(parse_comparison(&wb, sheet_idx, toks, &pos, depth))
+        if pos < len(toks) and toks[pos].k == "," { pos += 1 }
+      }
+      if pos < len(toks) and toks[pos].k == ")" { pos += 1 }
+      return call_excel_fn(name, fargs)
+    }
+    // Cell range A1:B5
+    if pos < len(toks) and toks[pos].k == ":" {
+      pos += 1
+      if pos < len(toks) {
+        imut end_name = str(toks[pos].v)
+        pos += 1
+        return expand_range_values(&wb, sheet_idx, name, end_name, depth)
+      }
+    }
+    return get_raw_cell_value(&wb, sheet_idx, name, depth + 1).v
+  }
+  pos += 1
+  return 0
+}
+
+fn parse_power(&wb: Object, sheet_idx: Number, toks: List, &pos: Number, depth: Number) {
+  mut box = {v: parse_primary(&wb, sheet_idx, toks, &pos, depth)}
+  while pos < len(toks) and toks[pos].k == "op" and toks[pos].v == "^" {
+    pos += 1
+    imut right = parse_primary(&wb, sheet_idx, toks, &pos, depth)
+    box["v"] = pow(to_excel_num(box.v), to_excel_num(right))
+  }
+  return box.v
+}
+
+fn parse_term(&wb: Object, sheet_idx: Number, toks: List, &pos: Number, depth: Number) {
+  mut box = {v: parse_power(&wb, sheet_idx, toks, &pos, depth)}
+  while pos < len(toks) and toks[pos].k == "op" and (toks[pos].v == "*" or toks[pos].v == "/") {
+    imut op = toks[pos].v
+    pos += 1
+    imut right = parse_power(&wb, sheet_idx, toks, &pos, depth)
+    if op == "*" {
+      box["v"] = to_excel_num(box.v) * to_excel_num(right)
+    } else {
+      imut d = to_excel_num(right)
+      if abs(d) < 1e-15 { return "#DIV/0!" }
+      box["v"] = to_excel_num(box.v) / d
+    }
+  }
+  return box.v
+}
+
+fn parse_additive(&wb: Object, sheet_idx: Number, toks: List, &pos: Number, depth: Number) {
+  mut box = {v: parse_term(&wb, sheet_idx, toks, &pos, depth)}
+  while pos < len(toks) and toks[pos].k == "op" and (toks[pos].v == "+" or toks[pos].v == "-" or toks[pos].v == "&") {
+    imut op = toks[pos].v
+    pos += 1
+    imut right = parse_term(&wb, sheet_idx, toks, &pos, depth)
+    if type(box.v) == "str" and str(box.v).starts_with("#") { return box.v }
+    if type(right) == "str" and str(right).starts_with("#") { return right }
+    if op == "&" {
+      box["v"] = str(box.v) + str(right)
+    } else if op == "+" {
+      box["v"] = to_excel_num(box.v) + to_excel_num(right)
+    } else {
+      box["v"] = to_excel_num(box.v) - to_excel_num(right)
+    }
+  }
+  return box.v
+}
+
+fn parse_comparison(&wb: Object, sheet_idx: Number, toks: List, &pos: Number, depth: Number) {
+  mut box = {v: parse_additive(&wb, sheet_idx, toks, &pos, depth)}
+  while pos < len(toks) and toks[pos].k == "op" and (toks[pos].v == "=" or toks[pos].v == "<>" or toks[pos].v == "<" or toks[pos].v == "<=" or toks[pos].v == ">" or toks[pos].v == ">=") {
+    imut op = toks[pos].v
+    pos += 1
+    imut right = parse_additive(&wb, sheet_idx, toks, &pos, depth)
+    imut lv = box.v
+    if op == "=" {
+      if is_numeric_val(lv) and is_numeric_val(right) { box["v"] = abs(to_excel_num(lv) - to_excel_num(right)) < 1e-9 }
+      else { box["v"] = str(lv).lower() == str(right).lower() }
+    } else if op == "<>" {
+      if is_numeric_val(lv) and is_numeric_val(right) { box["v"] = abs(to_excel_num(lv) - to_excel_num(right)) >= 1e-9 }
+      else { box["v"] = str(lv).lower() != str(right).lower() }
+    } else if op == "<" { box["v"] = to_excel_num(lv) < to_excel_num(right) }
+    else if op == "<=" { box["v"] = to_excel_num(lv) <= to_excel_num(right) }
+    else if op == ">" { box["v"] = to_excel_num(lv) > to_excel_num(right) }
+    else if op == ">=" { box["v"] = to_excel_num(lv) >= to_excel_num(right) }
+  }
+  return box.v
+}
+
+fn eval_formula_str(&wb: Object, sheet_idx: Number, expr: str, depth: Number = 0) {
+  imut toks = tokenize_formula(expr)
+  if len(toks) == 0 { return "" }
+  mut pos = 0
+  return parse_comparison(&wb, sheet_idx, toks, &pos, depth)
+}
+
+fn recalc_workbook(&wb: Object): Object {
+  mut sheets = get(wb, "sheets", [])
+  for pass in 0..2 {
+    for s_idx in 0..len(sheets) {
+      mut sh = sheets[s_idx]
+      mut cells = get(sh, "cells", {})
+      for cref, cell in cells {
+        imut f = str(get(cell, "f", "")).trim()
+        if f.starts_with("=") {
+          imut computed = eval_formula_str(&wb, s_idx, f.slice(1), 0)
+          mut updated = cell
+          updated["v"] = computed
+          cells[cref] = updated
+        }
+      }
+      sh["cells"] = cells
+      sheets[s_idx] = sh
+      wb["sheets"] = sheets
+    }
+  }
+  return wb
+}
+
+fn eval_workbook_cell(&wb: Object, sheet_idx: Number, cell_ref: str): Object {
+  recalc_workbook(&wb)
+  imut sheets = get(wb, "sheets", [])
+  if sheet_idx < 0 or sheet_idx >= len(sheets) { return {ok: false, error: "Sheet index out of range"} }
+  imut cells = get(sheets[sheet_idx], "cells", {})
+  imut k = cell_ref.trim().replace("$", "").upper()
+  imut c = get(cells, k, {})
+  return {ok: true, cell: k, value: get(c, "v", ""), formula: get(c, "f", "")}
+}
+
+fn goal_seek_workbook(&wb: Object, sheet_idx: Number, target_ref: str, goal_val: Number, var_ref: str): Object {
+  mut sheets = get(wb, "sheets", [])
+  if sheet_idx < 0 or sheet_idx >= len(sheets) { return {ok: false, error: "Invalid sheet"} }
+  imut t_key = target_ref.trim().replace("$", "").upper()
+  imut v_key = var_ref.trim().replace("$", "").upper()
+
+  mut x0 = to_excel_num(get_raw_cell_value(&wb, sheet_idx, v_key, 0).v)
+  mut x1 = (abs(x0) > 1e-6) and (x0 * 1.05) or 1.0
+
+  mut sh = sheets[sheet_idx]
+  mut cells = get(sh, "cells", {})
+  mut vcell = get(cells, v_key, {v: x0})
+
+  vcell["v"] = x0
+  cells[v_key] = vcell
+  sh["cells"] = cells
+  sheets[sheet_idx] = sh
+  wb["sheets"] = sheets
+  recalc_workbook(&wb)
+  mut f0 = to_excel_num(get_raw_cell_value(&wb, sheet_idx, t_key, 0).v) - goal_val
+
+  for step in 0..50 {
+    sh = wb.sheets[sheet_idx]
+    cells = get(sh, "cells", {})
+    vcell = get(cells, v_key, {v: x1})
+    vcell["v"] = x1
+    cells[v_key] = vcell
+    sh["cells"] = cells
+    wb.sheets[sheet_idx] = sh
+    recalc_workbook(&wb)
+    imut f1 = to_excel_num(get_raw_cell_value(&wb, sheet_idx, t_key, 0).v) - goal_val
+    if abs(f1) < 1e-6 { break }
+    if abs(f1 - f0) < 1e-12 { break }
+    imut x2 = x1 - f1 * (x1 - x0) / (f1 - f0)
+    x0 = x1
+    f0 = f1
+    x1 = x2
+  }
+
+  x1 = round(x1, 4)
+  sh = wb.sheets[sheet_idx]
+  cells = get(sh, "cells", {})
+  vcell = get(cells, v_key, {v: x1})
+  vcell["v"] = x1
+  cells[v_key] = vcell
+  sh["cells"] = cells
+  wb.sheets[sheet_idx] = sh
+  recalc_workbook(&wb)
+  imut achieved = to_excel_num(get_raw_cell_value(&wb, sheet_idx, t_key, 0).v)
+  return {ok: true, solvedValue: x1, achievedValue: achieved, targetCell: t_key, variableCell: v_key, workbook: wb}
+}

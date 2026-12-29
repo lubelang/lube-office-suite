@@ -1,0 +1,6 @@
+plugins/*.dylib
+plugins/*.so
+loffice
+dist/
+*.DS_Store
+/tmp_*

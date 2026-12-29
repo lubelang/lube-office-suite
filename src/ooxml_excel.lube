@@ -1,0 +1,663 @@
+// ooxml_excel.lube - 100% ECMA-376 SpreadsheetML (.xlsx) OPC Reader/Writer + RFC-4180 .csv / .tsv
+import fs
+import loffice_os
+import "state"
+import "formula_engine"
+
+fn xl_esc(s): str => loffice_os.xml_escape(str(s))
+
+fn xl_hex8(hex_c: str): str {
+  imut c = hex_c.trim().replace("#", "").upper()
+  if len(c) == 6 { return "FF" + c }
+  if len(c) == 8 { return c }
+  return "FFFFFFFF"
+}
+
+fn export_xlsx_bytes(mut wb: Object): Bytes {
+  recalc_workbook(&wb)
+  imut sheets = get(wb, "sheets", [])
+
+  // Shared String Table (SST) + Dynamic Styles Registry (Fills, Fonts, Xfs)
+  mut sst_list = str[]
+  mut sst_map = {}
+
+  mut fills = ["none", "gray125"]
+  mut fill_map = {}
+
+  mut fonts = [{b: false, i: false, fg: "FF0F172A"}]
+  mut font_map = {"0|0|FF0F172A": 0}
+
+  // xf 0 = default general
+  mut xfs = [{numFmtId: 0, fontId: 0, fillId: 0, align: ""}]
+  mut xf_map = {"0|0|0|": 0}
+
+  mut sheet_xmls = str[]
+
+  for s_idx, sh in sheets {
+    imut cells = get(sh, "cells", {})
+    // Collect cells grouped by row number and sorted strictly by row ascending, col ascending!
+    mut row_buckets = {}
+    mut row_nums = Number[]
+
+    for raw_ref, cell in cells {
+      imut sp = split_cell_ref(raw_ref)
+      if sp.valid {
+        imut r_key = str(sp.rowNum)
+        if not has(row_buckets, r_key) {
+          row_buckets[r_key] = []
+          row_nums.push(sp.rowNum)
+        }
+        mut bucket = row_buckets[r_key]
+        bucket.push({col: sp.col, ref: sp.key, cell: cell})
+        row_buckets[r_key] = bucket
+      }
+    }
+
+    row_nums = row_nums.sort()
+
+    // Frozen pane view
+    imut fr_r = int(Number(get(sh, "freezeRow", 0), 0))
+    imut fr_c = int(Number(get(sh, "freezeCol", 0), 0))
+    mut sv_xml = '<sheetViews><sheetView workbookViewId="0"' + (s_idx == 0 and ' tabSelected="1"' or "") + ">"
+    if fr_r > 0 or fr_c > 0 {
+      imut tl = col_idx_to_letters(fr_c) + str(fr_r + 1)
+      sv_xml = sv_xml + '<pane' + (fr_c > 0 and (' xSplit="' + str(fr_c) + '"') or "") +
+               (fr_r > 0 and (' ySplit="' + str(fr_r) + '"') or "") +
+               ' topLeftCell="' + tl + '" activePane="bottomRight" state="frozen"/>'
+    }
+    sv_xml = sv_xml + "</sheetView></sheetViews>"
+
+    // Column widths
+    imut cw_obj = get(sh, "colWidths", {})
+    mut cols_items = []
+    for ck, cw_px in cw_obj {
+      imut ci = col_letters_to_idx(ck) + 1
+      if ci >= 1 {
+        cols_items.push({idx: ci, width: round(Number(cw_px, 100) / 7.0, 2)})
+      }
+    }
+    cols_items = cols_items.sort(fn(a) => a.idx)
+    mut cols_xml = ""
+    if len(cols_items) > 0 {
+      cols_xml = "<cols>"
+      for ci_it in cols_items {
+        cols_xml = cols_xml + '<col min="' + str(ci_it.idx) + '" max="' + str(ci_it.idx) + '" width="' + str(ci_it.width) + '" customWidth="1"/>'
+      }
+      cols_xml = cols_xml + "</cols>"
+    }
+
+    mut sdata = "<sheetData>"
+    for rnum in row_nums {
+      mut rcells = row_buckets[str(rnum)]
+      rcells = rcells.sort(fn(item) => item.col)
+      sdata = sdata + '<row r="' + str(int(rnum)) + '">'
+      for entry in rcells {
+        imut c = entry.cell
+        imut cref = entry.ref
+        imut is_b = get(c, "b", false) == true
+        imut is_i = get(c, "i", false) == true
+        imut fg_hex = xl_hex8(str(get(c, "fg", "#0F172A")))
+        imut bg_raw = str(get(c, "bg", "")).trim()
+        imut fmt = str(get(c, "fmt", "")).lower()
+        imut align = str(get(c, "align", ""))
+
+        imut fkey = (is_b and "1" or "0") + "|" + (is_i and "1" or "0") + "|" + fg_hex
+        mut font_id = 0
+        if has(font_map, fkey) {
+          font_id = font_map[fkey]
+        } else {
+          font_id = len(fonts)
+          fonts.push({b: is_b, i: is_i, fg: fg_hex})
+          font_map[fkey] = font_id
+        }
+
+        mut fill_id = 0
+        if bg_raw != "" {
+          imut bg8 = xl_hex8(bg_raw)
+          if has(fill_map, bg8) {
+            fill_id = fill_map[bg8]
+          } else {
+            fill_id = len(fills)
+            fills.push(bg8)
+            fill_map[bg8] = fill_id
+          }
+        }
+
+        mut nfmt_id = 0
+        if fmt == "currency" or fmt == "accounting" { nfmt_id = 164 }
+        else if fmt == "percent" { nfmt_id = 165 }
+        else if fmt == "number" or fmt == "comma" { nfmt_id = 4 }
+        else if fmt == "date" { nfmt_id = 166 }
+
+        imut xkey = str(nfmt_id) + "|" + str(font_id) + "|" + str(fill_id) + "|" + align
+        mut xf_id = 0
+        if has(xf_map, xkey) {
+          xf_id = xf_map[xkey]
+        } else {
+          xf_id = len(xfs)
+          xfs.push({numFmtId: nfmt_id, fontId: font_id, fillId: fill_id, align: align})
+          xf_map[xkey] = xf_id
+        }
+
+        imut s_attr = xf_id > 0 and (' s="' + str(xf_id) + '"') or ""
+        imut raw_f = str(get(c, "f", "")).trim()
+        imut val = get(c, "v", "")
+
+        if raw_f != "" {
+          imut clean_f = raw_f.starts_with("=") and raw_f.slice(1) or raw_f
+          if type(val) == "Number" {
+            sdata = sdata + '<c r="' + cref + '"' + s_attr + "><f>" + xl_esc(clean_f) + "</f><v>" + str(val) + "</v></c>"
+          } else if type(val) == "Bool" {
+            sdata = sdata + '<c r="' + cref + '"' + s_attr + ' t="b"><f>' + xl_esc(clean_f) + "</f><v>" + (val and "1" or "0") + "</v></c>"
+          } else {
+            sdata = sdata + '<c r="' + cref + '"' + s_attr + ' t="str"><f>' + xl_esc(clean_f) + "</f><v>" + xl_esc(val) + "</v></c>"
+          }
+        } else if type(val) == "Number" {
+          sdata = sdata + '<c r="' + cref + '"' + s_attr + "><v>" + str(val) + "</v></c>"
+        } else if type(val) == "Bool" {
+          sdata = sdata + '<c r="' + cref + '"' + s_attr + ' t="b"><v>' + (val and "1" or "0") + "</v></c>"
+        } else {
+          imut sv = str(val)
+          if sv != "" {
+            mut s_i = 0
+            if has(sst_map, sv) {
+              s_i = sst_map[sv]
+            } else {
+              s_i = len(sst_list)
+              sst_list.push(sv)
+              sst_map[sv] = s_i
+            }
+            sdata = sdata + '<c r="' + cref + '"' + s_attr + ' t="s"><v>' + str(s_i) + "</v></c>"
+          } else if xf_id > 0 {
+            sdata = sdata + '<c r="' + cref + '"' + s_attr + "/>"
+          }
+        }
+      }
+      sdata = sdata + "</row>"
+    }
+    sdata = sdata + "</sheetData>"
+
+    imut af = str(get(sh, "autoFilter", "")).trim()
+    imut af_xml = af != "" and ('<autoFilter ref="' + xl_esc(af) + '"/>') or ""
+
+    imut merges = get(sh, "merges", [])
+    mut m_xml = ""
+    if len(merges) > 0 {
+      m_xml = '<mergeCells count="' + str(len(merges)) + '">'
+      for mr in merges { m_xml = m_xml + '<mergeCell ref="' + xl_esc(mr) + '"/>' }
+      m_xml = m_xml + "</mergeCells>"
+    }
+
+    imut sh_xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' +
+      'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+      sv_xml + '<sheetFormatPr defaultRowHeight="18"/>' + cols_xml + sdata + af_xml + m_xml + "</worksheet>"
+    sheet_xmls.push(sh_xml)
+  }
+
+  // Build xl/sharedStrings.xml
+  mut sst_xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="' + str(len(sst_list)) + '" uniqueCount="' + str(len(sst_list)) + '">'
+  for s in sst_list {
+    sst_xml = sst_xml + '<si><t xml:space="preserve">' + xl_esc(s) + "</t></si>"
+  }
+  sst_xml = sst_xml + "</sst>"
+
+  // Build xl/styles.xml
+  mut styles_xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+    '<numFmts count="3">' +
+    '<numFmt numFmtId="164" formatCode="$#,##0.00"/>' +
+    '<numFmt numFmtId="165" formatCode="0.00%"/>' +
+    '<numFmt numFmtId="166" formatCode="yyyy-mm-dd"/>' +
+    "</numFmts>" +
+    '<fonts count="' + str(len(fonts)) + '">'
+  for fn_o in fonts {
+    styles_xml = styles_xml + "<font>" +
+      (fn_o.b and "<b/>" or "") +
+      (fn_o.i and "<i/>" or "") +
+      '<sz val="11"/><color rgb="' + fn_o.fg + '"/><name val="Aptos"/></font>'
+  }
+  styles_xml = styles_xml + '</fonts><fills count="' + str(len(fills)) + '">'
+  for f_idx, fl in fills {
+    if f_idx == 0 { styles_xml = styles_xml + '<fill><patternFill patternType="none"/></fill>' }
+    else if f_idx == 1 { styles_xml = styles_xml + '<fill><patternFill patternType="gray125"/></fill>' }
+    else {
+      styles_xml = styles_xml + '<fill><patternFill patternType="solid"><fgColor rgb="' + fl + '"/><bgColor indexed="64"/></patternFill></fill>'
+    }
+  }
+  styles_xml = styles_xml + '</fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' +
+    '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+    '<cellXfs count="' + str(len(xfs)) + '">'
+  for xf in xfs {
+    imut app_nf = xf.numFmtId > 0 and ' applyNumberFormat="1"' or ""
+    imut app_fn = xf.fontId > 0 and ' applyFont="1"' or ""
+    imut app_fl = xf.fillId > 0 and ' applyFill="1"' or ""
+    if xf.align != "" {
+      styles_xml = styles_xml + '<xf numFmtId="' + str(xf.numFmtId) + '" fontId="' + str(xf.fontId) + '" fillId="' + str(xf.fillId) + '" borderId="0" xfId="0"' + app_nf + app_fn + app_fl + ' applyAlignment="1"><alignment horizontal="' + xl_esc(xf.align) + '"/></xf>'
+    } else {
+      styles_xml = styles_xml + '<xf numFmtId="' + str(xf.numFmtId) + '" fontId="' + str(xf.fontId) + '" fillId="' + str(xf.fillId) + '" borderId="0" xfId="0"' + app_nf + app_fn + app_fl + "/>"
+    }
+  }
+  styles_xml = styles_xml + '</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'
+
+  // Build xl/workbook.xml, xl/_rels/workbook.xml.rels, [Content_Types].xml
+  mut wb_xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' +
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'
+  mut wb_rels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+  mut ctypes = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+    '<Default Extension="xml" ContentType="application/xml"/>' +
+    '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+    '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+    '<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>' +
+    '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>' +
+    '<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>'
+
+  for idx, sh in sheets {
+    imut n1 = str(idx + 1)
+    wb_xml = wb_xml + '<sheet name="' + xl_esc(get(sh, "name", "Sheet" + n1)) + '" sheetId="' + n1 + '" r:id="rIdSheet' + n1 + '"/>'
+    wb_rels = wb_rels + '<Relationship Id="rIdSheet' + n1 + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + n1 + '.xml"/>'
+    ctypes = ctypes + '<Override PartName="/xl/worksheets/sheet' + n1 + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+  }
+  wb_xml = wb_xml + "</sheets>"
+
+  imut named = get(wb, "namedRanges", {})
+  if len(keys(named)) > 0 {
+    wb_xml = wb_xml + "<definedNames>"
+    for nk, nv in named {
+      wb_xml = wb_xml + '<definedName name="' + xl_esc(nk) + '">' + xl_esc(nv) + "</definedName>"
+    }
+    wb_xml = wb_xml + "</definedNames>"
+  }
+  wb_xml = wb_xml + "</workbook>"
+
+  wb_rels = wb_rels +
+    '<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+    '<Relationship Id="rIdSST" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>' +
+    "</Relationships>"
+  ctypes = ctypes + "</Types>"
+
+  imut root_rels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+    '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>' +
+    '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>' +
+    '</Relationships>'
+
+  imut core_xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" ' +
+    'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">' +
+    "<dc:title>" + xl_esc(get(wb, "title", "Workbook.xlsx")) + "</dc:title>" +
+    "<dc:creator>Lube Office Excel</dc:creator><cp:lastModifiedBy>Lube Office Excel</cp:lastModifiedBy></cp:coreProperties>"
+
+  imut app_xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">' +
+    "<Application>Microsoft Excel</Application><AppVersion>16.0300</AppVersion></Properties>"
+
+  mut entries = [
+    {name: "[Content_Types].xml", data: ctypes},
+    {name: "_rels/.rels", data: root_rels},
+    {name: "docProps/core.xml", data: core_xml},
+    {name: "docProps/app.xml", data: app_xml},
+    {name: "xl/workbook.xml", data: wb_xml},
+    {name: "xl/_rels/workbook.xml.rels", data: wb_rels},
+    {name: "xl/styles.xml", data: styles_xml},
+    {name: "xl/sharedStrings.xml", data: sst_xml}
+  ]
+  for idx, sxml in sheet_xmls {
+    entries.push({name: "xl/worksheets/sheet" + str(idx + 1) + ".xml", data: sxml})
+  }
+  return loffice_os.zip_write(entries)
+}
+
+fn xl_find_child(node: Object, loc: str): Object {
+  for ch in get(node, "children", []) {
+    if str(get(ch, "local", "")) == loc { return ch }
+  }
+  return {}
+}
+
+fn parse_xlsx_package(pkg: Object, title: str, path: str): Object {
+  imut tmap = get(pkg, "textMap", {})
+  if not has(tmap, "xl/workbook.xml") {
+    return {ok: false, error: "Archive missing xl/workbook.xml"}
+  }
+
+  // 1. Parse Shared Strings
+  mut sst = str[]
+  if has(tmap, "xl/sharedStrings.xml") {
+    imut sdom = loffice_os.xml_parse(tmap["xl/sharedStrings.xml"])
+    for si in get(sdom, "children", []) {
+      if str(get(si, "local", "")) == "si" {
+        sst.push(str(get(si, "text", "")))
+      }
+    }
+  }
+
+  // 2. Parse Styles (fonts, fills, numFmts, cellXfs)
+  mut custom_fmts = {}
+  mut parsed_fonts = []
+  mut parsed_fills = str[]
+  mut parsed_xfs = []
+  if has(tmap, "xl/styles.xml") {
+    imut stdom = loffice_os.xml_parse(tmap["xl/styles.xml"])
+    for nf in get(xl_find_child(stdom, "numFmts"), "children", []) {
+      if str(get(nf, "local", "")) == "numFmt" {
+        imut at = get(nf, "attrs", {})
+        custom_fmts[str(get(at, "numFmtId", ""))] = str(get(at, "formatCode", ""))
+      }
+    }
+    for fn_n in get(xl_find_child(stdom, "fonts"), "children", []) {
+      if str(get(fn_n, "local", "")) == "font" {
+        imut is_b = has(xl_find_child(fn_n, "b"), "local")
+        imut is_i = has(xl_find_child(fn_n, "i"), "local")
+        imut col_rgb = str(get(get(xl_find_child(fn_n, "color"), "attrs", {}), "rgb", ""))
+        parsed_fonts.push({b: is_b, i: is_i, fg: len(col_rgb) == 8 and ("#" + col_rgb.slice(2)) or ""})
+      }
+    }
+    for fl_n in get(xl_find_child(stdom, "fills"), "children", []) {
+      if str(get(fl_n, "local", "")) == "fill" {
+        imut pf = xl_find_child(fl_n, "patternFill")
+        imut fg_rgb = str(get(get(xl_find_child(pf, "fgColor"), "attrs", {}), "rgb", ""))
+        parsed_fills.push(len(fg_rgb) == 8 and ("#" + fg_rgb.slice(2)) or "")
+      }
+    }
+    for xf_n in get(xl_find_child(stdom, "cellXfs"), "children", []) {
+      if str(get(xf_n, "local", "")) == "xf" {
+        imut at = get(xf_n, "attrs", {})
+        imut al_n = xl_find_child(xf_n, "alignment")
+        parsed_xfs.push({
+          numFmtId: Number(get(at, "numFmtId", 0), 0),
+          fontId: Number(get(at, "fontId", 0), 0),
+          fillId: Number(get(at, "fillId", 0), 0),
+          align: str(get(get(al_n, "attrs", {}), "horizontal", ""))
+        })
+      }
+    }
+  }
+
+  // 3. Parse Workbook Relationships
+  mut rel_targets = {}
+  if has(tmap, "xl/_rels/workbook.xml.rels") {
+    imut rdom = loffice_os.xml_parse(tmap["xl/_rels/workbook.xml.rels"])
+    for r in get(rdom, "children", []) {
+      if str(get(r, "local", "")) == "Relationship" {
+        imut at = get(r, "attrs", {})
+        mut targ = str(get(at, "Target", ""))
+        if targ.starts_with("/") { targ = targ.slice(1) }
+        else if not targ.starts_with("xl/") { targ = "xl/" + targ }
+        rel_targets[str(get(at, "Id", ""))] = targ
+      }
+    }
+  }
+
+  // 4. Parse Workbook Sheets & Defined Names
+  imut wbdom = loffice_os.xml_parse(tmap["xl/workbook.xml"])
+  mut named_ranges = {}
+  for dn in get(xl_find_child(wbdom, "definedNames"), "children", []) {
+    if str(get(dn, "local", "")) == "definedName" {
+      imut nm = str(get(get(dn, "attrs", {}), "name", ""))
+      if nm != "" { named_ranges[nm] = str(get(dn, "text", "")) }
+    }
+  }
+
+  mut sheets = []
+  for idx, sn in get(xl_find_child(wbdom, "sheets"), "children", []) {
+    if str(get(sn, "local", "")) == "sheet" {
+      imut sat = get(sn, "attrs", {})
+      imut sname = str(get(sat, "name", "Sheet" + str(idx + 1)))
+      imut rid = str(get(sat, "id", ""))
+      imut target_path = str(get(rel_targets, rid, "xl/worksheets/sheet" + str(idx + 1) + ".xml"))
+      mut cells = {}
+      mut col_widths = {}
+      mut merges = str[]
+      mut auto_filter = ""
+      mut freeze_r = 0
+      mut freeze_c = 0
+
+      if has(tmap, target_path) {
+        imut shdom = loffice_os.xml_parse(tmap[target_path])
+        imut sv = xl_find_child(xl_find_child(shdom, "sheetViews"), "sheetView")
+        imut pane = xl_find_child(sv, "pane")
+        if has(pane, "attrs") {
+          freeze_r = int(Number(get(pane.attrs, "ySplit", 0), 0))
+          freeze_c = int(Number(get(pane.attrs, "xSplit", 0), 0))
+        }
+        for col_n in get(xl_find_child(shdom, "cols"), "children", []) {
+          if str(get(col_n, "local", "")) == "col" {
+            imut cat = get(col_n, "attrs", {})
+            imut cmin = int(Number(get(cat, "min", 1), 1))
+            imut cmax = int(Number(get(cat, "max", cmin), cmin))
+            imut w_ch = Number(get(cat, "width", 14), 14)
+            for ci in cmin..=min([cmax, 26]) {
+              col_widths[col_idx_to_letters(ci - 1)] = int(round(w_ch * 7.0, 0))
+            }
+          }
+        }
+        imut af_n = xl_find_child(shdom, "autoFilter")
+        if has(af_n, "attrs") { auto_filter = str(get(af_n.attrs, "ref", "")) }
+        for mc in get(xl_find_child(shdom, "mergeCells"), "children", []) {
+          if str(get(mc, "local", "")) == "mergeCell" {
+            merges.push(str(get(get(mc, "attrs", {}), "ref", "")))
+          }
+        }
+
+        for row_n in get(xl_find_child(shdom, "sheetData"), "children", []) {
+          if str(get(row_n, "local", "")) == "row" {
+            for cn in get(row_n, "children", []) {
+              if str(get(cn, "local", "")) == "c" {
+                imut cat = get(cn, "attrs", {})
+                imut cref = str(get(cat, "r", "")).upper()
+                imut ctype = str(get(cat, "t", ""))
+                imut s_idx = int(Number(get(cat, "s", -1), -1))
+                imut f_node = xl_find_child(cn, "f")
+                imut v_node = xl_find_child(cn, "v")
+                imut is_node = xl_find_child(cn, "is")
+
+                mut c_obj = {}
+                if has(f_node, "local") and str(get(f_node, "text", "")) != "" {
+                  c_obj["f"] = "=" + str(f_node.text)
+                }
+
+                imut raw_v = str(get(v_node, "text", ""))
+                if ctype == "s" {
+                  imut si = int(Number(raw_v, 0))
+                  c_obj["v"] = (si >= 0 and si < len(sst)) and sst[si] or ""
+                } else if ctype == "inlineStr" {
+                  c_obj["v"] = str(get(is_node, "text", ""))
+                } else if ctype == "b" {
+                  c_obj["v"] = (raw_v == "1" or raw_v.lower() == "true")
+                } else if ctype == "str" or ctype == "e" {
+                  c_obj["v"] = raw_v
+                } else if raw_v != "" {
+                  c_obj["v"] = Number(raw_v, raw_v)
+                } else {
+                  c_obj["v"] = ""
+                }
+
+                if s_idx >= 0 and s_idx < len(parsed_xfs) {
+                  imut xf = parsed_xfs[s_idx]
+                  if xf.fontId >= 0 and xf.fontId < len(parsed_fonts) {
+                    imut pf = parsed_fonts[xf.fontId]
+                    if pf.b { c_obj["b"] = true }
+                    if pf.i { c_obj["i"] = true }
+                    if pf.fg != "" and pf.fg != "#0F172A" { c_obj["fg"] = pf.fg }
+                  }
+                  if xf.fillId >= 2 and xf.fillId < len(parsed_fills) {
+                    imut bg_c = parsed_fills[xf.fillId]
+                    if bg_c != "" { c_obj["bg"] = bg_c }
+                  }
+                  if xf.align != "" { c_obj["align"] = xf.align }
+                  imut nf_id = xf.numFmtId
+                  imut nf_code = str(get(custom_fmts, str(int(nf_id)), ""))
+                  if nf_id == 164 or nf_id == 5 or nf_id == 7 or nf_id == 44 or nf_code.contains("$") {
+                    c_obj["fmt"] = "currency"
+                  } else if nf_id == 9 or nf_id == 10 or nf_id == 165 or nf_code.contains("%") {
+                    c_obj["fmt"] = "percent"
+                  } else if nf_id == 14 or nf_id == 166 or nf_code.contains("yy") {
+                    c_obj["fmt"] = "date"
+                  }
+                }
+                if cref != "" { cells[cref] = c_obj }
+              }
+            }
+          }
+        }
+      }
+
+      sheets.push({
+        id: "sh_" + str(idx + 1),
+        name: sname,
+        tabColor: "#16A34A",
+        freezeRow: freeze_r,
+        freezeCol: freeze_c,
+        autoFilter: auto_filter,
+        colWidths: col_widths,
+        rowHeights: {},
+        merges: merges,
+        condFormats: [],
+        sparklines: [],
+        charts: [],
+        cells: cells
+      })
+    }
+  }
+
+  mut wb = {
+    id: "doc_excel_" + str(int(time() * 1000)),
+    kind: "excel",
+    title: title,
+    filePath: path,
+    dirty: false,
+    savedAt: "Opened from disk",
+    activeSheet: 0,
+    namedRanges: named_ranges,
+    sheets: sheets
+  }
+  recalc_workbook(&wb)
+  return {ok: true, document: wb}
+}
+
+fn excel_sheet_to_csv(sheet: Object, sep: str = ","): str {
+  imut cells = get(sheet, "cells", {})
+  mut max_r = 0
+  mut max_c = 0
+  for cref, _ in cells {
+    imut sp = split_cell_ref(cref)
+    if sp.valid {
+      if sp.row + 1 > max_r { max_r = sp.row + 1 }
+      if sp.col + 1 > max_c { max_c = sp.col + 1 }
+    }
+  }
+  if max_r == 0 or max_c == 0 { return "" }
+  mut lines = str[]
+  for r in 0..max_r {
+    mut row_fields = str[]
+    for c in 0..max_c {
+      imut k = col_idx_to_letters(c) + str(r + 1)
+      mut v = ""
+      if has(cells, k) { v = str(get(cells[k], "v", "")) }
+      if v.contains(sep) or v.contains("\"") or v.contains("\n") {
+        v = "\"" + v.replace("\"", "\"\"") + "\""
+      }
+      row_fields.push(v)
+    }
+    lines.push(row_fields.join(sep))
+  }
+  return lines.join("\n") + "\n"
+}
+
+fn parse_delimited_text(raw: str, sep: str, title: str, path: str): Object {
+  mut cells = {}
+  imut lines = raw.replace("\r\n", "\n").split("\n")
+  mut r_idx = 0
+  for ln in lines {
+    if ln.trim() != "" {
+      mut cols = str[]
+      mut cur = ""
+      mut in_q = false
+      mut i = 0
+      while i < len(ln) {
+        imut ch = ln[i]
+        if in_q {
+          if ch == "\"" {
+            if i + 1 < len(ln) and ln[i + 1] == "\"" { cur = cur + "\""; i += 2 }
+            else { in_q = false; i += 1 }
+          } else {
+            cur = cur + ch; i += 1
+          }
+        } else {
+          if ch == "\"" { in_q = true; i += 1 }
+          else if ch == sep { cols.push(cur); cur = ""; i += 1 }
+          else { cur = cur + ch; i += 1 }
+        }
+      }
+      cols.push(cur)
+      for c_idx, val_s in cols {
+        imut k = col_idx_to_letters(c_idx) + str(r_idx + 1)
+        imut trimmed = val_s.trim()
+        if trimmed.starts_with("=") {
+          cells[k] = {f: trimmed, v: trimmed}
+        } else if is_numeric_val(trimmed) {
+          cells[k] = {v: to_excel_num(trimmed)}
+        } else if trimmed != "" {
+          cells[k] = {v: trimmed, b: r_idx == 0}
+        }
+      }
+      r_idx += 1
+    }
+  }
+  mut wb = {
+    id: "doc_excel_" + str(int(time() * 1000)),
+    kind: "excel",
+    title: title,
+    filePath: path,
+    dirty: false,
+    savedAt: "Opened from disk",
+    activeSheet: 0,
+    namedRanges: {},
+    sheets: [{
+      id: "sh_1", name: "Sheet1", tabColor: "#16A34A",
+      freezeRow: 1, freezeCol: 0, autoFilter: "",
+      colWidths: {}, rowHeights: {}, merges: [], condFormats: [], sparklines: [], charts: [],
+      cells: cells
+    }]
+  }
+  recalc_workbook(&wb)
+  return {ok: true, document: wb}
+}
+
+fn save_excel_file(wb: Object, path: str): Object {
+  imut low = path.lower()
+  if low.ends_with(".csv") or low.ends_with(".tsv") {
+    imut sep = low.ends_with(".tsv") and "\t" or ","
+    imut sheets = get(wb, "sheets", [])
+    imut idx = int(Number(get(wb, "activeSheet", 0), 0))
+    imut sh = (len(sheets) > 0 and idx < len(sheets)) and sheets[idx] or {}
+    imut txt = excel_sheet_to_csv(sh, sep)
+    write_file(path, txt)
+    return {ok: true, path: path, bytesWritten: len(Bytes(txt))}
+  }
+  imut raw = export_xlsx_bytes(wb)
+  fs.write_bytes(path, raw)
+  return {ok: true, path: path, bytesWritten: len(raw)}
+}
+
+fn open_excel_file(path: str): Object {
+  imut parts = path.split("/")
+  imut fname = parts[len(parts) - 1]
+  imut low = path.lower()
+  if low.ends_with(".csv") {
+    return parse_delimited_text(read_file(path), ",", fname, path)
+  }
+  if low.ends_with(".tsv") {
+    return parse_delimited_text(read_file(path), "\t", fname, path)
+  }
+  imut pkg = loffice_os.zip_read(path)
+  if not get(pkg, "ok", false) { return pkg }
+  return parse_xlsx_package(pkg, fname, path)
+}

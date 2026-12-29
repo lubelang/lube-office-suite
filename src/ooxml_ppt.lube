@@ -1,0 +1,457 @@
+// ooxml_ppt.lube - 100% ECMA-376 PresentationML (.pptx) OPC Reader & Writer (16:9 DrawingML + Notes)
+import fs
+import loffice_os
+import "state"
+
+fn ppt_esc(s): str => loffice_os.xml_escape(str(s))
+
+fn ppt_hex6(c: str, fb: str = "1E293B"): str {
+  mut raw = c.trim()
+  // Extract first #RRGGBB if passed a CSS gradient string
+  imut hi = raw.index_of("#")
+  if hi >= 0 and hi + 7 <= len(raw) {
+    raw = raw.slice(hi + 1, hi + 7).upper()
+    if len(raw) == 6 { return raw }
+  }
+  raw = raw.replace("#", "").upper()
+  if len(raw) == 6 { return raw }
+  return fb
+}
+
+fn px_to_emu(px: Number): str => str(int(round(px * 12700.0, 0)))
+
+fn build_ppt_theme_xml(): str {
+  return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Lube Office Fluent">' +
+    '<a:themeElements>' +
+    '<a:clrScheme name="Office"><a:dk1><a:srgbClr val="0F172A"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1><a:dk2><a:srgbClr val="1E293B"/></a:dk2><a:lt2><a:srgbClr val="F1F5F9"/></a:lt2>' +
+    '<a:accent1><a:srgbClr val="2563EB"/></a:accent1><a:accent2><a:srgbClr val="16A34A"/></a:accent2><a:accent3><a:srgbClr val="EA580C"/></a:accent3><a:accent4><a:srgbClr val="7C3AED"/></a:accent4><a:accent5><a:srgbClr val="0284C7"/></a:accent5><a:accent6><a:srgbClr val="F59E0B"/></a:accent6>' +
+    '<a:hlink><a:srgbClr val="2563EB"/></a:hlink><a:folHlink><a:srgbClr val="7C3AED"/></a:folHlink></a:clrScheme>' +
+    '<a:fontScheme name="Office"><a:majorFont><a:latin typeface="Aptos Display"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont><a:minorFont><a:latin typeface="Aptos"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont></a:fontScheme>' +
+    '<a:fmtScheme name="Office"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst>' +
+    '<a:lnStyleLst><a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="25400"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst>' +
+    '<a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>' +
+    '<a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme>' +
+    '</a:themeElements></a:theme>'
+}
+
+fn build_slide_master_xml(): str {
+  return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
+    '<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld>' +
+    '<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>' +
+    '<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst></p:sldMaster>'
+}
+
+fn build_slide_layout_xml(): str {
+  return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="blank" preserve="1">' +
+    '<p:cSld name="Blank"><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld>' +
+    '<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>'
+}
+
+fn serialize_ppt_txbody(txt: str, font_sz: Number, is_bold: Bool, color_hex: str, align: str): str {
+  mut algn = "l"
+  if align == "center" { algn = "ctr" }
+  else if align == "right" { algn = "r" }
+  imut sz_hundredths = str(int(max([8, font_sz]) * 100))
+  imut b_attr = is_bold and ' b="1"' or ""
+  imut rgb = ppt_hex6(color_hex, "F8FAFC")
+
+  mut xml = '<p:txBody><a:bodyPr wrap="square" anchor="ctr"/><a:lstStyle/>'
+  for ln in txt.split("\n") {
+    xml = xml + '<a:p><a:pPr algn="' + algn + '"/><a:r><a:rPr lang="en-US" sz="' + sz_hundredths + '"' + b_attr + '><a:solidFill><a:srgbClr val="' + rgb + '"/></a:solidFill></a:rPr><a:t>' + ppt_esc(ln) + "</a:t></a:r></a:p>"
+  }
+  xml = xml + "</p:txBody>"
+  return xml
+}
+
+fn export_pptx_bytes(pres: Object): Bytes {
+  imut slides = get(pres, "slides", [])
+
+  mut ctypes = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+    '<Default Extension="xml" ContentType="application/xml"/>' +
+    '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>' +
+    '<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>' +
+    '<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>' +
+    '<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>' +
+    '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>' +
+    '<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>'
+
+  mut pres_rels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    '<Relationship Id="rIdMaster1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>' +
+    '<Relationship Id="rIdTheme1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>'
+
+  mut sld_id_lst = "<p:sldIdLst>"
+  mut entries = []
+
+  for idx, sld in slides {
+    imut n1 = str(idx + 1)
+    imut sld_id = str(256 + idx)
+    sld_id_lst = sld_id_lst + '<p:sldId id="' + sld_id + '" r:id="rIdSlide' + n1 + '"/>'
+    pres_rels = pres_rels + '<Relationship Id="rIdSlide' + n1 + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide' + n1 + '.xml"/>'
+    ctypes = ctypes +
+      '<Override PartName="/ppt/slides/slide' + n1 + '.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>' +
+      '<Override PartName="/ppt/notesSlides/notesSlide' + n1 + '.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>'
+
+    imut bg_hex = ppt_hex6(str(get(sld, "bg", "#0F172A")), "0F172A")
+    mut sp_tree = '<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>' +
+      '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>'
+
+    mut obj_id = 2
+    for el in get(sld, "elements", []) {
+      imut et = str(get(el, "type", "text"))
+      imut x = px_to_emu(Number(get(el, "x", 40), 40))
+      imut y = px_to_emu(Number(get(el, "y", 40), 40))
+      imut w = px_to_emu(Number(get(el, "w", 300), 300))
+      imut h = px_to_emu(Number(get(el, "h", 80), 80))
+
+      if et == "text" or et == "shape" {
+        mut prst = str(get(el, "shape", "rect"))
+        if prst != "roundRect" and prst != "ellipse" and prst != "diamond" and prst != "rightArrow" { prst = "rect" }
+        imut fill_raw = str(get(el, "fill", et == "text" and "none" or "#1E293B"))
+        imut stroke_raw = str(get(el, "stroke", "none"))
+        mut fill_xml = "<a:noFill/>"
+        if fill_raw != "" and fill_raw != "none" and fill_raw != "transparent" {
+          fill_xml = '<a:solidFill><a:srgbClr val="' + ppt_hex6(fill_raw, "1E293B") + '"/></a:solidFill>'
+        }
+        mut ln_xml = "<a:ln><a:noFill/></a:ln>"
+        if stroke_raw != "" and stroke_raw != "none" {
+          ln_xml = '<a:ln w="19050"><a:solidFill><a:srgbClr val="' + ppt_hex6(stroke_raw, "3B82F6") + '"/></a:solidFill></a:ln>'
+        }
+        sp_tree = sp_tree + '<p:sp><p:nvSpPr><p:cNvPr id="' + str(obj_id) + '" name="Shape ' + str(obj_id) + '"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>' +
+          '<p:spPr><a:xfrm><a:off x="' + x + '" y="' + y + '"/><a:ext cx="' + w + '" cy="' + h + '"/></a:xfrm><a:prstGeom prst="' + prst + '"><a:avLst/></a:prstGeom>' + fill_xml + ln_xml + "</p:spPr>" +
+          serialize_ppt_txbody(str(get(el, "text", "")), Number(get(el, "fontSize", 18), 18), get(el, "bold", false) == true, str(get(el, "color", "#F8FAFC")), str(get(el, "align", "left"))) +
+          "</p:sp>"
+        obj_id += 1
+      } else if et == "table" {
+        imut rows = get(el, "rows", [])
+        imut ncols = len(rows) > 0 and len(rows[0]) or 1
+        imut col_w = px_to_emu(Number(get(el, "w", 600), 600) / max([1, ncols]))
+        imut row_h = px_to_emu(Number(get(el, "h", 220), 220) / max([1, len(rows)]))
+        sp_tree = sp_tree + '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="' + str(obj_id) + '" name="Table ' + str(obj_id) + '"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>' +
+          '<p:xfrm><a:off x="' + x + '" y="' + y + '"/><a:ext cx="' + w + '" cy="' + h + '"/></p:xfrm>' +
+          '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr firstRow="1" bandRow="1"/><a:tblGrid>'
+        for _ in 0..ncols { sp_tree = sp_tree + '<a:gridCol w="' + col_w + '"/>' }
+        sp_tree = sp_tree + "</a:tblGrid>"
+        for r_i, row in rows {
+          sp_tree = sp_tree + '<a:tr h="' + row_h + '">'
+          for cell in row {
+            imut bg = r_i == 0 and "1D4ED8" or (r_i % 2 == 0 and "1E293B" or "0F172A")
+            sp_tree = sp_tree + '<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="1300"' + (r_i == 0 and ' b="1"' or "") + '><a:solidFill><a:srgbClr val="F8FAFC"/></a:solidFill></a:rPr><a:t>' + ppt_esc(cell) + '</a:t></a:r></a:p></a:txBody><a:tcPr><a:solidFill><a:srgbClr val="' + bg + '"/></a:solidFill></a:tcPr></a:tc>'
+          }
+          sp_tree = sp_tree + "</a:tr>"
+        }
+        sp_tree = sp_tree + "</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"
+        obj_id += 1
+      } else if et == "chart" or et == "smartart" {
+        // Represent chart/smartart as clean DrawingML summary shape so PowerPoint Desktop displays it without external xlsx sub-package warnings
+        mut label_txt = str(get(el, "title", "Chart"))
+        if et == "smartart" {
+          label_txt = get(el, "steps", []).join("  →  ")
+        } else {
+          imut cats = get(el, "categories", [])
+          for s in get(el, "series", []) {
+            mut pairs = str[]
+            imut vs = get(s, "values", [])
+            for vi, vv in vs {
+              imut cn = vi < len(cats) and str(cats[vi]) or ("#" + str(vi + 1))
+              pairs.push(cn + ": " + str(vv))
+            }
+            label_txt = label_txt + "\n" + str(get(s, "name", "Series")) + " — " + pairs.join(" | ")
+          }
+        }
+        sp_tree = sp_tree + '<p:sp><p:nvSpPr><p:cNvPr id="' + str(obj_id) + '" name="Visual ' + str(obj_id) + '"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>' +
+          '<p:spPr><a:xfrm><a:off x="' + x + '" y="' + y + '"/><a:ext cx="' + w + '" cy="' + h + '"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="1E293B"/></a:solidFill><a:ln w="19050"><a:solidFill><a:srgbClr val="3B82F6"/></a:solidFill></a:ln></p:spPr>' +
+          serialize_ppt_txbody(label_txt, 15, true, "#F8FAFC", "center") + "</p:sp>"
+        obj_id += 1
+      }
+    }
+    sp_tree = sp_tree + "</p:spTree>"
+
+    imut tr_type = str(get(get(sld, "transition", {}), "type", "fade"))
+    mut tr_xml = "<p:transition><p:fade/></p:transition>"
+    if tr_type == "push" { tr_xml = "<p:transition><p:push/></p:transition>" }
+    else if tr_type == "wipe" { tr_xml = "<p:transition><p:wipe/></p:transition>" }
+
+    imut sld_xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
+      '<p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="' + bg_hex + '"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>' +
+      sp_tree + "</p:cSld>" + tr_xml + "</p:sld>"
+
+    imut sld_rels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>' +
+      '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide' + n1 + '.xml"/>' +
+      '</Relationships>'
+
+    imut notes_xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<p:notes xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
+      '<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>' +
+      '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Notes Placeholder"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/>' +
+      '<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US"/><a:t>' + ppt_esc(get(sld, "notes", "")) + '</a:t></a:r></a:p></p:txBody></p:sp>' +
+      '</p:spTree></p:cSld></p:notes>'
+
+    imut notes_rels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="../slides/slide' + n1 + '.xml"/>' +
+      '</Relationships>'
+
+    entries.push({name: "ppt/slides/slide" + n1 + ".xml", data: sld_xml})
+    entries.push({name: "ppt/slides/_rels/slide" + n1 + ".xml.rels", data: sld_rels})
+    entries.push({name: "ppt/notesSlides/notesSlide" + n1 + ".xml", data: notes_xml})
+    entries.push({name: "ppt/notesSlides/_rels/notesSlide" + n1 + ".xml.rels", data: notes_rels})
+  }
+
+  sld_id_lst = sld_id_lst + "</p:sldIdLst>"
+  pres_rels = pres_rels + "</Relationships>"
+  ctypes = ctypes + "</Types>"
+
+  imut pres_xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
+    '<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rIdMaster1"/></p:sldMasterIdLst>' +
+    sld_id_lst +
+    '<p:sldSz cx="12192000" cy="6858000"/>' +
+    '<p:notesSz cx="6858000" cy="9144000"/>' +
+    '</p:presentation>'
+
+  imut master_rels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>' +
+    '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/>' +
+    '</Relationships>'
+
+  imut layout_rels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>' +
+    '</Relationships>'
+
+  imut root_rels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>' +
+    '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>' +
+    '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>' +
+    '</Relationships>'
+
+  imut core_xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/">' +
+    "<dc:title>" + ppt_esc(get(pres, "title", "Presentation.pptx")) + "</dc:title><dc:creator>Lube Office PowerPoint</dc:creator></cp:coreProperties>"
+
+  imut app_xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>Microsoft Office PowerPoint</Application><AppVersion>16.0000</AppVersion></Properties>'
+
+  mut pkg_entries = [
+    {name: "[Content_Types].xml", data: ctypes},
+    {name: "_rels/.rels", data: root_rels},
+    {name: "docProps/core.xml", data: core_xml},
+    {name: "docProps/app.xml", data: app_xml},
+    {name: "ppt/presentation.xml", data: pres_xml},
+    {name: "ppt/_rels/presentation.xml.rels", data: pres_rels},
+    {name: "ppt/theme/theme1.xml", data: build_ppt_theme_xml()},
+    {name: "ppt/slideMasters/slideMaster1.xml", data: build_slide_master_xml()},
+    {name: "ppt/slideMasters/_rels/slideMaster1.xml.rels", data: master_rels},
+    {name: "ppt/slideLayouts/slideLayout1.xml", data: build_slide_layout_xml()},
+    {name: "ppt/slideLayouts/_rels/slideLayout1.xml.rels", data: layout_rels}
+  ]
+  for e in entries { pkg_entries.push(e) }
+  return loffice_os.zip_write(pkg_entries)
+}
+
+fn ppt_find_child(node: Object, loc: str): Object {
+  for ch in get(node, "children", []) {
+    if str(get(ch, "local", "")) == loc { return ch }
+  }
+  return {}
+}
+
+fn parse_pptx_package(pkg: Object, title: str, path: str): Object {
+  imut tmap = get(pkg, "textMap", {})
+  if not has(tmap, "ppt/presentation.xml") {
+    return {ok: false, error: "Archive missing ppt/presentation.xml"}
+  }
+
+  mut rel_targets = {}
+  if has(tmap, "ppt/_rels/presentation.xml.rels") {
+    imut rdom = loffice_os.xml_parse(tmap["ppt/_rels/presentation.xml.rels"])
+    for r in get(rdom, "children", []) {
+      if str(get(r, "local", "")) == "Relationship" {
+        imut at = get(r, "attrs", {})
+        mut targ = str(get(at, "Target", ""))
+        if targ.starts_with("/") { targ = targ.slice(1) }
+        else if not targ.starts_with("ppt/") { targ = "ppt/" + targ }
+        rel_targets[str(get(at, "Id", ""))] = targ
+      }
+    }
+  }
+
+  imut pdom = loffice_os.xml_parse(tmap["ppt/presentation.xml"])
+  imut sz_n = ppt_find_child(pdom, "sldSz")
+  imut cx_emu = Number(get(get(sz_n, "attrs", {}), "cx", 12192000), 12192000)
+  imut cy_emu = Number(get(get(sz_n, "attrs", {}), "cy", 6858000), 6858000)
+  imut scale_x = 960.0 / max([1.0, cx_emu])
+  imut scale_y = 540.0 / max([1.0, cy_emu])
+
+  mut slides = []
+  for idx, sid_n in get(ppt_find_child(pdom, "sldIdLst"), "children", []) {
+    if str(get(sid_n, "local", "")) == "sldId" {
+      imut rid = str(get(get(sid_n, "attrs", {}), "id", ""))
+      imut spath = str(get(rel_targets, rid, "ppt/slides/slide" + str(idx + 1) + ".xml"))
+      mut bg_color = "#0F172A"
+      mut elements = []
+      mut notes_txt = ""
+
+      imut npath = "ppt/notesSlides/notesSlide" + str(idx + 1) + ".xml"
+      if has(tmap, npath) {
+        notes_txt = str(get(loffice_os.xml_parse(tmap[npath]), "text", "")).trim()
+      }
+
+      if has(tmap, spath) {
+        imut sdom = loffice_os.xml_parse(tmap[spath])
+        imut csld = ppt_find_child(sdom, "cSld")
+        imut bg_pr = ppt_find_child(ppt_find_child(csld, "bg"), "bgPr")
+        imut bg_clr = ppt_find_child(ppt_find_child(bg_pr, "solidFill"), "srgbClr")
+        imut bg_v = str(get(get(bg_clr, "attrs", {}), "val", ""))
+        if len(bg_v) == 6 { bg_color = "#" + bg_v }
+
+        imut tree = ppt_find_child(csld, "spTree")
+        mut el_seq = 1
+        for ch in get(tree, "children", []) {
+          imut loc = str(get(ch, "local", ""))
+          if loc == "sp" {
+            imut sppr = ppt_find_child(ch, "spPr")
+            imut xfrm = ppt_find_child(sppr, "xfrm")
+            imut off = get(ppt_find_child(xfrm, "off"), "attrs", {})
+            imut ext = get(ppt_find_child(xfrm, "ext"), "attrs", {})
+            imut px_x = int(round(Number(get(off, "x", 60 * 12700), 60 * 12700) * scale_x, 0))
+            imut px_y = int(round(Number(get(off, "y", 60 * 12700), 60 * 12700) * scale_y, 0))
+            imut px_w = max([60, int(round(Number(get(ext, "cx", 300 * 12700), 300 * 12700) * scale_x, 0))])
+            imut px_h = max([32, int(round(Number(get(ext, "cy", 80 * 12700), 80 * 12700) * scale_y, 0))])
+
+            imut prst = str(get(get(ppt_find_child(sppr, "prstGeom"), "attrs", {}), "prst", "rect"))
+            imut sfill = ppt_find_child(sppr, "solidFill")
+            imut fill_v = str(get(get(ppt_find_child(sfill, "srgbClr"), "attrs", {}), "val", ""))
+            imut ln_fill = ppt_find_child(ppt_find_child(sppr, "ln"), "solidFill")
+            imut stroke_v = str(get(get(ppt_find_child(ln_fill, "srgbClr"), "attrs", {}), "val", ""))
+
+            imut txbody = ppt_find_child(ch, "txBody")
+            mut lines = str[]
+            mut f_sz = 18
+            mut is_b = false
+            mut txt_c = "#F8FAFC"
+            mut align = "left"
+            for ap in get(txbody, "children", []) {
+              if str(get(ap, "local", "")) == "p" {
+                lines.push(str(get(ap, "text", "")))
+                imut algn = str(get(get(ppt_find_child(ap, "pPr"), "attrs", {}), "algn", ""))
+                if algn == "ctr" { align = "center" }
+                else if algn == "r" { align = "right" }
+                imut ar = ppt_find_child(ap, "r")
+                imut arpr = ppt_find_child(ar, "rPr")
+                if has(arpr, "attrs") {
+                  imut sz_h = Number(get(arpr.attrs, "sz", 0), 0)
+                  if sz_h > 0 { f_sz = int(round(sz_h / 100.0, 0)) }
+                  if str(get(arpr.attrs, "b", "0")) == "1" { is_b = true }
+                  imut tc_v = str(get(get(ppt_find_child(ppt_find_child(arpr, "solidFill"), "srgbClr"), "attrs", {}), "val", ""))
+                  if len(tc_v) == 6 { txt_c = "#" + tc_v }
+                }
+              }
+            }
+
+            elements.push({
+              id: "el_" + str(el_seq),
+              type: fill_v != "" and "shape" or "text",
+              shape: prst,
+              x: px_x,
+              y: px_y,
+              w: px_w,
+              h: px_h,
+              fill: fill_v != "" and ("#" + fill_v) or "none",
+              stroke: stroke_v != "" and ("#" + stroke_v) or "none",
+              text: lines.join("\n"),
+              fontSize: f_sz,
+              bold: is_b,
+              color: txt_c,
+              align: align,
+              anim: "fade"
+            })
+            el_seq += 1
+          } else if loc == "graphicFrame" {
+            imut xfrm = ppt_find_child(ch, "xfrm")
+            imut off = get(ppt_find_child(xfrm, "off"), "attrs", {})
+            imut ext = get(ppt_find_child(xfrm, "ext"), "attrs", {})
+            imut tbl = ppt_find_child(ppt_find_child(ppt_find_child(ch, "graphic"), "graphicData"), "tbl")
+            if has(tbl, "local") {
+              mut rows = []
+              for tr in get(tbl, "children", []) {
+                if str(get(tr, "local", "")) == "tr" {
+                  mut r_cells = str[]
+                  for tc in get(tr, "children", []) {
+                    if str(get(tc, "local", "")) == "tc" { r_cells.push(str(get(tc, "text", ""))) }
+                  }
+                  if len(r_cells) > 0 { rows.push(r_cells) }
+                }
+              }
+              elements.push({
+                id: "el_" + str(el_seq),
+                type: "table",
+                x: int(round(Number(get(off, "x", 56 * 12700), 56 * 12700) * scale_x, 0)),
+                y: int(round(Number(get(off, "y", 118 * 12700), 118 * 12700) * scale_y, 0)),
+                w: int(round(Number(get(ext, "cx", 800 * 12700), 800 * 12700) * scale_x, 0)),
+                h: int(round(Number(get(ext, "cy", 250 * 12700), 250 * 12700) * scale_y, 0)),
+                rows: rows,
+                anim: "fade"
+              })
+              el_seq += 1
+            }
+          }
+        }
+      }
+
+      slides.push({
+        id: "sld_" + str(idx + 1),
+        layout: "content",
+        bg: bg_color,
+        transition: {type: "fade", durationMs: 500},
+        notes: notes_txt,
+        elements: elements
+      })
+    }
+  }
+
+  if len(slides) == 0 {
+    slides.push({id: "sld_1", layout: "title", bg: "#0F172A", transition: {type: "fade", durationMs: 500}, notes: "", elements: []})
+  }
+
+  return {
+    ok: true,
+    document: {
+      id: "doc_ppt_" + str(int(time() * 1000)),
+      kind: "powerpoint",
+      title: title,
+      filePath: path,
+      dirty: false,
+      savedAt: "Opened from disk",
+      aspect: "16:9",
+      themeId: "executive_midnight",
+      activeSlide: 0,
+      slides: slides
+    }
+  }
+}
+
+fn save_ppt_file(pres: Object, path: str): Object {
+  imut raw = export_pptx_bytes(pres)
+  fs.write_bytes(path, raw)
+  return {ok: true, path: path, bytesWritten: len(raw)}
+}
+
+fn open_ppt_file(path: str): Object {
+  imut parts = path.split("/")
+  imut fname = parts[len(parts) - 1]
+  imut pkg = loffice_os.zip_read(path)
+  if not get(pkg, "ok", false) { return pkg }
+  return parse_pptx_package(pkg, fname, path)
+}

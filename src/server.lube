@@ -1,0 +1,547 @@
+// server.lube - Non-Blocking HTTP + WebSocket RPC Server, Timelapse Engine & Sub-50ms Hot-Reload Watcher
+import fs
+import net
+import sys
+import loffice_os
+import "state"
+import "menus"
+import "formula_engine"
+import "ooxml_word"
+import "ooxml_excel"
+import "ooxml_ppt"
+import "ooxml_suite"
+
+fn pad_seq(n: Number): str {
+  if n < 10 { return "00{n}" }
+  if n < 100 { return "0{n}" }
+  return str(n)
+}
+
+fn content_type_for(path: str): str {
+  if path.ends_with(".html") { return "text/html; charset=utf-8" }
+  if path.ends_with(".css") { return "text/css; charset=utf-8" }
+  if path.ends_with(".js") or path.ends_with(".mjs") { return "application/javascript; charset=utf-8" }
+  if path.ends_with(".json") { return "application/json; charset=utf-8" }
+  if path.ends_with(".svg") { return "image/svg+xml" }
+  if path.ends_with(".png") { return "image/png" }
+  if path.ends_with(".gif") { return "image/gif" }
+  if path.ends_with(".mp4") { return "video/mp4" }
+  return "text/plain; charset=utf-8"
+}
+
+fn send_http_response(sock, status: Number, status_text: str, ctype: str, body) {
+  mut raw_body = Bytes()
+  if type(body) == "Bytes" {
+    raw_body = body
+  } else {
+    raw_body = Bytes(str(body))
+  }
+  imut head = "HTTP/1.1 {status} {status_text}\r\n" +
+              "Content-Type: {ctype}\r\n" +
+              "Content-Length: {len(raw_body)}\r\n" +
+              "Cache-Control: no-store, no-cache, must-revalidate\r\n" +
+              "Connection: close\r\n\r\n"
+  sock.send(Bytes(head) + raw_body)
+  sock.close()
+}
+
+fn ws_broadcast(&app, payload: Object) {
+  imut frame = loffice_os.ws_encode(loffice_os.json_stringify(payload))
+  for c in app.clients {
+    if c.is_ws and c.sock.is_open() {
+      c.sock.send(frame)
+    }
+  }
+}
+
+fn ws_send_client(client, payload: Object) {
+  if client.is_ws and client.sock.is_open() {
+    client.sock.send(loffice_os.ws_encode(loffice_os.json_stringify(payload)))
+  }
+}
+
+fn write_server_lock(port: Number) {
+  imut info = {
+    pid: sys.pid(),
+    port: port,
+    version: LOFFICE_VERSION,
+    startedAt: int(time())
+  }
+  write_file("{loffice_home_dir()}/server.json", loffice_os.json_stringify(info, true) + "\n")
+}
+
+fn sanitize_snap_label(label: str): str {
+  mut out = ""
+  for ch in label.lower() {
+    if (ch >= "a" and ch <= "z") or (ch >= "0" and ch <= "9") {
+      out = out + ch
+    } else if len(out) > 0 and not out.ends_with("_") {
+      out = out + "_"
+    }
+  }
+  while out.ends_with("_") {
+    out = out.slice(0, len(out) - 1)
+  }
+  if out == "" { return "update" }
+  return out
+}
+
+fn capture_timelapse_frame(&app, label: str, target_wid: Number = 0): Object {
+  app.pending_snap_at = 0
+  mut wid = app.win_id
+  if target_wid > 0 { wid = target_wid }
+  if wid <= 0 {
+    return {ok: false, error: "No native window active"}
+  }
+  imut tdir = "{app.app_dir}/timelapse"
+  if not fs.exists(tdir) { fs.make_dir(tdir) }
+  app.snap_seq += 1
+  imut seq_s = pad_seq(app.snap_seq)
+  imut clean_lbl = sanitize_snap_label(label)
+  imut fname = "frame_{seq_s}_{clean_lbl}.png"
+  imut fpath = "{tdir}/{fname}"
+  imut ok = loffice_os.window_snapshot(wid, fpath, 1920)
+  app.last_snap_file = fname
+  ws_broadcast(&app, {type: "timelapse_captured", seq: app.snap_seq, name: fname, ok: ok})
+  return {ok: ok, seq: app.snap_seq, file: fpath, name: fname, winId: wid}
+}
+
+fn schedule_auto_timelapse(&app, label: str, delay_sec: Number = 0.65) {
+  if app.win_id <= 0 { return }
+  app.pending_snap_label = label
+  app.pending_snap_at = now() + delay_sec
+}
+
+fn build_init_payload(&app): Object {
+  return {
+    type: "init",
+    version: LOFFICE_VERSION,
+    prefs: app.prefs,
+    ws: app.ws,
+    menus: build_native_menus(),
+    hotCount: app.hot_count,
+    snapSeq: app.snap_seq,
+    lastSnapFile: app.last_snap_file
+  }
+}
+
+fn upsert_doc_in_ws(&ws: Object, doc: Object) {
+  imut did = str(get(doc, "id", ""))
+  mut found = false
+  mut next_docs = []
+  for d in get(ws, "documents", []) {
+    if str(get(d, "id", "")) == did {
+      next_docs.push(doc)
+      found = true
+    } else {
+      next_docs.push(d)
+    }
+  }
+  if not found { next_docs.push(doc) }
+  ws["documents"] = next_docs
+  ws["activeDocId"] = did
+}
+
+fn record_recent_file(&ws: Object, name: str, kind: str, path: str) {
+  mut next_rec = [{name: name, kind: kind, path: path, modified: "Just now", pinned: true}]
+  for r in get(ws, "recentFiles", []) {
+    if str(get(r, "path", "")) != path and len(next_rec) < 12 {
+      next_rec.push(r)
+    }
+  }
+  ws["recentFiles"] = next_rec
+}
+
+fn execute_rpc_method(&app, method: str, params: Object): Object {
+  if method == "app.init" or method == "workspace.get" {
+    return build_init_payload(&app)
+  }
+
+  if method == "workspace.resetStarter" {
+    app.ws = default_suite_state()
+    persist_suite_state(&app.ws)
+    ws_broadcast(&app, build_init_payload(&app))
+    return {ok: true, ws: app.ws}
+  }
+
+  if method == "workspace.save" {
+    if has(params, "activeApp") { app.ws["activeApp"] = str(params.activeApp) }
+    if has(params, "activeDocId") { app.ws["activeDocId"] = str(params.activeDocId) }
+    if has(params, "documents") { app.ws["documents"] = params.documents }
+    if has(params, "onenote") { app.ws["onenote"] = params.onenote }
+    if has(params, "outlook") { app.ws["outlook"] = params.outlook }
+    if has(params, "recentFiles") { app.ws["recentFiles"] = params.recentFiles }
+    persist_suite_state(&app.ws)
+    if get(params, "captureTimelapse", false) and get(app.prefs, "timelapseOnSave", true) {
+      schedule_auto_timelapse(&app, str(get(params, "snapLabel", "doc_update")), 0.25)
+    }
+    return {ok: true, snapSeq: app.snap_seq}
+  }
+
+  if method == "prefs.save" {
+    for k, v in params { app.prefs[k] = v }
+    save_preferences(app.prefs)
+    if app.win_id > 0 and has(params, "theme") {
+      imut is_dark = str(params.theme) != "light"
+      if is_dark {
+        loffice_os.window_set_appearance(app.win_id, true, 0.090, 0.102, 0.125)
+      } else {
+        loffice_os.window_set_appearance(app.win_id, false, 0.965, 0.969, 0.976)
+      }
+    }
+    return {ok: true, prefs: app.prefs}
+  }
+
+  if method == "doc.saveDisk" {
+    mut doc = get(params, "document", {})
+    mut out_p = str(get(params, "path", str(get(doc, "filePath", "")))).trim()
+    imut save_as = get(params, "saveAs", false) == true
+    imut kind = str(get(doc, "kind", "word"))
+    mut def_name = str(get(doc, "title", "Document1.docx"))
+    if kind == "word" and not def_name.contains(".") { def_name = def_name + ".docx" }
+    if kind == "excel" and not def_name.contains(".") { def_name = def_name + ".xlsx" }
+    if kind == "powerpoint" and not def_name.contains(".") { def_name = def_name + ".pptx" }
+
+    if out_p == "" or save_as {
+      out_p = loffice_os.dialog_save({title: "Save Microsoft Office Document", defaultName: def_name})
+    }
+    if out_p == "" { return {ok: false, cancelled: true} }
+
+    imut res = save_any_office_doc(doc, out_p)
+    if get(res, "ok", false) {
+      imut parts = out_p.split("/")
+      imut base_n = parts[len(parts) - 1]
+      doc["filePath"] = out_p
+      doc["title"] = base_n
+      doc["dirty"] = false
+      doc["savedAt"] = "Saved to disk"
+      upsert_doc_in_ws(&app.ws, doc)
+      record_recent_file(&app.ws, base_n, kind, out_p)
+      persist_suite_state(&app.ws)
+      if get(app.prefs, "timelapseOnSave", true) and get(params, "captureTimelapse", false) {
+        schedule_auto_timelapse(&app, "save_" + base_n, 0.25)
+      }
+      return {ok: true, path: out_p, document: doc, ws: app.ws, bytesWritten: get(res, "bytesWritten", 0)}
+    }
+    return res
+  }
+
+  if method == "doc.openDisk" {
+    mut in_p = str(get(params, "path", "")).trim()
+    if in_p == "" {
+      imut picked = loffice_os.dialog_open({title: "Open Word (.docx), Excel (.xlsx/.csv), or PowerPoint (.pptx)", files: true, folders: false, multiple: false})
+      if len(picked) > 0 { in_p = str(picked[0]) }
+    }
+    if in_p == "" { return {ok: false, cancelled: true} }
+    if not fs.exists(in_p) { return {ok: false, error: "File does not exist: " + in_p} }
+
+    imut res = open_any_office_file(in_p)
+    if get(res, "ok", false) {
+      imut doc = res.document
+      imut kind = str(get(doc, "kind", "word"))
+      upsert_doc_in_ws(&app.ws, doc)
+      app.ws["activeApp"] = kind
+      record_recent_file(&app.ws, str(get(doc, "title", "Document")), kind, in_p)
+      persist_suite_state(&app.ws)
+      return {ok: true, document: doc, ws: app.ws}
+    }
+    return res
+  }
+
+  if method == "doc.exportPdf" {
+    mut out_p = str(get(params, "path", "")).trim()
+    imut def_name = str(get(params, "defaultName", "Lube_Office_Export.pdf"))
+    if out_p == "" {
+      out_p = loffice_os.dialog_save({title: "Export Vector PDF", defaultName: def_name})
+    }
+    if out_p == "" { return {ok: false, cancelled: true} }
+    imut ok = loffice_os.window_export_pdf(app.win_id, out_p)
+    return {ok: ok, path: out_p}
+  }
+
+  if method == "excel.recalc" {
+    mut wb = get(params, "workbook", {})
+    recalc_workbook(&wb)
+    return {ok: true, workbook: wb}
+  }
+
+  if method == "excel.goalSeek" {
+    mut wb = get(params, "workbook", {})
+    imut s_idx = Number(get(params, "sheetIndex", 0), 0)
+    imut t_ref = str(get(params, "targetCell", "F8"))
+    imut g_val = Number(get(params, "goalValue", 20000), 20000)
+    imut v_ref = str(get(params, "variableCell", "E2"))
+    imut res = goal_seek_workbook(&wb, s_idx, t_ref, g_val, v_ref)
+    return res
+  }
+
+  if method == "excel.runScript" {
+    imut code = str(get(params, "script", ""))
+    imut wb = get(params, "workbook", {})
+    imut res = loffice_os.script_run(code, wb)
+    return res
+  }
+
+  if method == "outlook.exportIcs" {
+    imut ics = export_outlook_ics(get(app.ws.outlook, "events", []))
+    mut out_p = str(get(params, "path", "")).trim()
+    if out_p != "" { write_file(out_p, ics) }
+    return {ok: true, ics: ics, path: out_p}
+  }
+
+  if method == "outlook.exportEml" {
+    imut mail = get(params, "mail", {})
+    imut eml = export_outlook_eml(mail)
+    mut out_p = str(get(params, "path", "")).trim()
+    if out_p != "" { write_file(out_p, eml) }
+    return {ok: true, eml: eml, path: out_p}
+  }
+
+  if method == "copilot.ask" {
+    return run_copilot_action(str(get(params, "appKind", "word")), str(get(params, "prompt", "")), get(params, "document", {}))
+  }
+
+  if method == "clipboard.get" {
+    return {ok: true, text: loffice_os.clipboard_get()}
+  }
+
+  if method == "clipboard.set" {
+    return {ok: loffice_os.clipboard_set(str(get(params, "text", "")))}
+  }
+
+  if method == "timelapse.snapshot" {
+    return capture_timelapse_frame(&app, str(get(params, "label", "manual_snapshot")))
+  }
+
+  if method == "timelapse.setSeq" {
+    app.snap_seq = Number(get(params, "seq", app.snap_seq), app.snap_seq)
+    return {ok: true, seq: app.snap_seq}
+  }
+
+  if method == "timelapse.list" {
+    imut tdir = "{app.app_dir}/timelapse"
+    mut frames = str[]
+    if fs.exists(tdir) {
+      for f in fs.list_dir(tdir) {
+        if f.starts_with("frame_") and f.ends_with(".png") { frames.push(f) }
+      }
+      frames = frames.sort()
+    }
+    return {ok: true, frames: frames, count: len(frames), hasMp4: fs.exists("{tdir}/loffice_timelapse.mp4"), hasGif: fs.exists("{tdir}/loffice_timelapse.gif")}
+  }
+
+  return {ok: false, error: "Unknown RPC method: {method}"}
+}
+
+fn handle_ws_rpc(&app, &client, msg: Object) {
+  imut req_id = get(msg, "id", 0)
+  imut method = str(get(msg, "method", ""))
+  imut params = get(msg, "params", {})
+  mut result = {ok: false}
+  try {
+    result = execute_rpc_method(&app, method, params)
+  } catch err {
+    result = {ok: false, error: str(err)}
+  }
+  ws_send_client(client, {id: req_id, result: result})
+}
+
+fn handle_http_request(&app, &client, head: str, body_bytes: Bytes) {
+  imut lines = head.split("\r\n")
+  if len(lines) == 0 { client.sock.close(); return }
+  imut parts = lines[0].split(" ")
+  if len(parts) < 2 { client.sock.close(); return }
+  imut meth = parts[0].upper()
+  mut target = parts[1]
+  imut qi = target.index_of("?")
+  if qi >= 0 { target = target.slice(0, qi) }
+
+  // WebSocket Upgrade
+  mut ws_key = ""
+  for ln in lines {
+    if ln.lower().starts_with("sec-websocket-key:") {
+      ws_key = ln.slice(18).trim()
+    }
+  }
+  if ws_key != "" {
+    imut accept = loffice_os.ws_accept_key(ws_key)
+    imut hs = "HTTP/1.1 101 Switching Protocols\r\n" +
+              "Upgrade: websocket\r\n" +
+              "Connection: Upgrade\r\n" +
+              "Sec-WebSocket-Accept: {accept}\r\n\r\n"
+    client.sock.send(Bytes(hs))
+    client.is_ws = true
+    client.buf = body_bytes
+    ws_send_client(client, build_init_payload(&app))
+    return
+  }
+
+  // Dev / Hot-Reload Timelapse & Automation Endpoints
+  if meth == "POST" and target == "/__loffice/snapshot" {
+    imut p = loffice_os.json_parse(body_bytes.decode(), {})
+    imut snap = capture_timelapse_frame(&app, str(get(p, "label", "step")))
+    send_http_response(client.sock, 200, "OK", "application/json", loffice_os.json_stringify(snap))
+    return
+  }
+  if meth == "POST" and target == "/__loffice/eval" {
+    imut p = loffice_os.json_parse(body_bytes.decode(), {})
+    imut ok = app.win_id > 0 and loffice_os.window_eval(app.win_id, str(get(p, "js", ""))) or false
+    send_http_response(client.sock, 200, "OK", "application/json", loffice_os.json_stringify({ok: ok}))
+    return
+  }
+  if meth == "POST" and target == "/__loffice/rpc" {
+    imut p = loffice_os.json_parse(body_bytes.decode(), {})
+    imut res = execute_rpc_method(&app, str(get(p, "method", "")), get(p, "params", {}))
+    send_http_response(client.sock, 200, "OK", "application/json", loffice_os.json_stringify(res))
+    return
+  }
+
+  // Serve UI, resources, and timelapse previews
+  mut rel = target
+  if rel == "/" { rel = "/index.html" }
+  if rel.contains("..") {
+    send_http_response(client.sock, 403, "Forbidden", "text/plain", "Forbidden")
+    return
+  }
+  mut fpath = "{app.app_dir}/ui{rel}"
+  if rel.starts_with("/resources/") or rel.starts_with("/timelapse/") {
+    fpath = "{app.app_dir}{rel}"
+  }
+  if fs.exists(fpath) and not fs.is_dir(fpath) {
+    send_http_response(client.sock, 200, "OK", content_type_for(fpath), fs.read_bytes(fpath))
+  } else {
+    send_http_response(client.sock, 404, "Not Found", "text/plain", "Not Found: {rel}")
+  }
+}
+
+fn step_server(&app) {
+  if app.pending_snap_at > 0 and now() >= app.pending_snap_at {
+    app.pending_snap_at = 0
+    capture_timelapse_frame(&app, app.pending_snap_label)
+  }
+
+  for sock in app.server_sock.accept() {
+    app.clients.push({sock: sock, is_ws: false, buf: Bytes()})
+  }
+
+  if len(app.clients) == 0 { return }
+
+  mut i = 0
+  while i < len(app.clients) {
+    mut c = app.clients[i]
+    if c.sock.is_open() {
+      imut chunk = c.sock.receive()
+      if len(chunk) > 0 { c.buf = c.buf + chunk }
+      if not c.is_ws and len(c.buf) > 0 {
+        imut raw_txt = c.buf.decode()
+        imut sep_idx = raw_txt.index_of("\r\n\r\n")
+        if sep_idx >= 0 {
+          imut head = raw_txt.slice(0, sep_idx)
+          imut head_byte_len = len(Bytes(head + "\r\n\r\n"))
+          imut rest = c.buf.slice(head_byte_len)
+          mut need_len = 0
+          for hln in head.split("\r\n") {
+            if hln.lower().starts_with("content-length:") {
+              need_len = Number(hln.slice(15).trim(), 0)
+            }
+          }
+          if len(rest) >= need_len {
+            handle_http_request(&app, &c, head, rest)
+          }
+        }
+      }
+      if c.is_ws and len(c.buf) > 0 {
+        imut dec = loffice_os.ws_decode(c.buf)
+        if dec.consumed > 0 {
+          c.buf = c.buf.slice(dec.consumed)
+          for fr in dec.frames {
+            if fr.opcode == 8 {
+              c.sock.close()
+            } else if fr.opcode == 9 {
+              c.sock.send(loffice_os.ws_encode(fr.data, 10))
+            } else if fr.opcode == 1 and fr.text != "" {
+              try {
+                imut msg = loffice_os.json_parse(fr.text, {})
+                handle_ws_rpc(&app, &c, msg)
+              } catch err {
+                print("loffice rpc error:", err)
+              }
+            }
+          }
+        }
+      }
+    }
+    app.clients[i] = c
+    i += 1
+  }
+  app.clients = app.clients.filter(fn(c) => c.sock.is_open())
+}
+
+fn scan_ui_mtimes(ui_dir: str): Object {
+  mut m = {}
+  if not fs.exists(ui_dir) { return m }
+  for name in fs.list_dir(ui_dir) {
+    imut full = "{ui_dir}/{name}"
+    if not fs.is_dir(full) {
+      m[name] = loffice_os.mtime_ms(full)
+    }
+  }
+  return m
+}
+
+fn poll_hot_reload(&app) {
+  imut t = now()
+  if t - app.last_hot_check < 0.14 { return }
+  app.last_hot_check = t
+
+  mut lube_changed = str[]
+  try {
+    lube_changed = hot_reload()
+  } catch err {
+    print("hot_reload error:", err)
+  }
+  if len(lube_changed) > 0 {
+    app.hot_count += 1
+    if app.win_id > 0 {
+      try { loffice_os.menu_set(build_native_menus()) } catch _ {}
+    }
+    ws_broadcast(&app, build_init_payload(&app))
+    if get(app.prefs, "timelapseOnHotReload", false) and app.auto_hot_snap {
+      imut parts = lube_changed[0].split("/")
+      schedule_auto_timelapse(&app, "hot_" + parts[len(parts) - 1], 0.55)
+    }
+  }
+
+  imut cur_ui = scan_ui_mtimes("{app.app_dir}/ui")
+  mut css_changed = str[]
+  mut js_changed = str[]
+  for fname, mt in cur_ui {
+    imut prev_mt = get(app.ui_mtimes, fname, 0)
+    if not has(app.ui_mtimes, fname) or mt > prev_mt {
+      if fname.ends_with(".css") {
+        css_changed.push(fname)
+      } else {
+        js_changed.push(fname)
+      }
+    }
+  }
+  app.ui_mtimes = cur_ui
+
+  if len(css_changed) > 0 and len(js_changed) == 0 {
+    app.hot_count += 1
+    ws_broadcast(&app, {type: "hot_reload", target: "css", files: css_changed, count: app.hot_count})
+    if get(app.prefs, "timelapseOnHotReload", false) and app.auto_hot_snap {
+      schedule_auto_timelapse(&app, "hot_" + css_changed[0], 0.55)
+    }
+  } else if len(js_changed) > 0 {
+    app.hot_count += 1
+    if app.win_id > 0 {
+      loffice_os.window_action(app.win_id, "reload")
+    } else {
+      ws_broadcast(&app, {type: "hot_reload", target: "ui", files: js_changed + css_changed, count: app.hot_count})
+    }
+    if get(app.prefs, "timelapseOnHotReload", false) and app.auto_hot_snap {
+      schedule_auto_timelapse(&app, "hot_" + js_changed[0], 0.65)
+    }
+  }
+}

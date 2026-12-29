@@ -1,0 +1,119 @@
+// menus.lube - Native macOS NSMenu Bar & Full Microsoft Office Keyboard Accelerators
+fn build_native_menus(): List {
+  return [
+    {
+      title: "Lube Office",
+      items: [
+        {label: "About Lube Office Suite", command: "app.about"},
+        {separator: true},
+        {label: "Preferences…", key: ",", mods: ["cmd"], command: "app.preferences"},
+        {label: "Capture Timelapse Snapshot", key: "t", mods: ["cmd", "ctrl"], command: "timelapse.captureNow"},
+        {separator: true},
+        {label: "Hide Lube Office", key: "h", mods: ["cmd"], selector: "hide:"},
+        {label: "Quit Lube Office", key: "q", mods: ["cmd"], command: "app.quit"}
+      ]
+    },
+    {
+      title: "File",
+      items: [
+        {label: "Suite Home (Backstage)", key: "1", mods: ["cmd"], command: "suite.home"},
+        {separator: true},
+        {label: "New Word Document (.docx)", key: "n", mods: ["cmd"], command: "file.newWord"},
+        {label: "New Excel Workbook (.xlsx)", key: "n", mods: ["cmd", "shift"], command: "file.newExcel"},
+        {label: "New PowerPoint Presentation (.pptx)", key: "n", mods: ["cmd", "alt"], command: "file.newPpt"},
+        {separator: true},
+        {label: "Open…", key: "o", mods: ["cmd"], command: "file.open"},
+        {label: "Save", key: "s", mods: ["cmd"], command: "file.save"},
+        {label: "Save As…", key: "s", mods: ["cmd", "shift"], command: "file.saveAs"},
+        {separator: true},
+        {label: "Export to PDF…", key: "e", mods: ["cmd", "shift"], command: "file.exportPdf"},
+        {label: "Print…", key: "p", mods: ["cmd"], command: "file.print"},
+        {separator: true},
+        {label: "Close Window", key: "w", mods: ["cmd"], command: "window.close"}
+      ]
+    },
+    {
+      title: "Edit",
+      items: [
+        {label: "Undo", key: "z", mods: ["cmd"], selector: "undo:"},
+        {label: "Redo", key: "z", mods: ["cmd", "shift"], selector: "redo:"},
+        {separator: true},
+        {label: "Cut", key: "x", mods: ["cmd"], selector: "cut:"},
+        {label: "Copy", key: "c", mods: ["cmd"], selector: "copy:"},
+        {label: "Paste", key: "v", mods: ["cmd"], selector: "paste:"},
+        {label: "Select All", key: "a", mods: ["cmd"], selector: "selectAll:"},
+        {separator: true},
+        {label: "Find & Replace…", key: "f", mods: ["cmd"], command: "edit.find"}
+      ]
+    },
+    {
+      title: "Insert",
+      items: [
+        {label: "Table…", command: "insert.table"},
+        {label: "Chart…", command: "insert.chart"},
+        {label: "Picture…", command: "insert.picture"},
+        {label: "Shape / SmartArt…", command: "insert.shape"},
+        {label: "Equation (∑)…", command: "insert.equation"},
+        {label: "Hyperlink…", key: "k", mods: ["cmd"], command: "insert.link"},
+        {label: "Comment", key: "m", mods: ["cmd", "alt"], command: "insert.comment"}
+      ]
+    },
+    {
+      title: "Format",
+      items: [
+        {label: "Bold", key: "b", mods: ["cmd"], command: "fmt.bold"},
+        {label: "Italic", key: "i", mods: ["cmd"], command: "fmt.italic"},
+        {label: "Underline", key: "u", mods: ["cmd"], command: "fmt.underline"},
+        {separator: true},
+        {label: "Align Left", key: "l", mods: ["cmd"], command: "fmt.alignLeft"},
+        {label: "Align Center", key: "e", mods: ["cmd"], command: "fmt.alignCenter"},
+        {label: "Align Right", key: "r", mods: ["cmd"], command: "fmt.alignRight"},
+        {separator: true},
+        {label: "Toggle Dark / Light Fluent Theme", key: "d", mods: ["cmd", "shift"], command: "view.toggleTheme"}
+      ]
+    },
+    {
+      title: "Apps",
+      items: [
+        {label: "Microsoft 365 Home", key: "1", mods: ["cmd"], command: "suite.home"},
+        {label: "Word (.docx)", key: "2", mods: ["cmd"], command: "suite.word"},
+        {label: "Excel (.xlsx)", key: "3", mods: ["cmd"], command: "suite.excel"},
+        {label: "PowerPoint (.pptx)", key: "4", mods: ["cmd"], command: "suite.powerpoint"},
+        {label: "OneNote", key: "5", mods: ["cmd"], command: "suite.onenote"},
+        {label: "Outlook (.ics / .eml)", key: "6", mods: ["cmd"], command: "suite.outlook"},
+        {separator: true},
+        {label: "Toggle Copilot Assistant", key: "j", mods: ["cmd"], command: "suite.copilot"}
+      ]
+    },
+    {
+      title: "View",
+      items: [
+        {label: "Start Slide Show", key: "enter", mods: ["cmd", "shift"], command: "ppt.present"},
+        {label: "Presenter View", command: "ppt.presenter"},
+        {separator: true},
+        {label: "Zoom In", key: "=", mods: ["cmd"], command: "view.zoomIn"},
+        {label: "Zoom Out", key: "-", mods: ["cmd"], command: "view.zoomOut"},
+        {label: "Actual Size (100%)", key: "0", mods: ["cmd"], command: "view.zoomReset"},
+        {separator: true},
+        {label: "Reload Workbench UI", key: "r", mods: ["cmd", "shift"], command: "view.reload"},
+        {label: "Toggle Full Screen", key: "f", mods: ["cmd", "ctrl"], command: "window.fullscreen"}
+      ]
+    },
+    {
+      title: "Window",
+      items: [
+        {label: "Minimize", key: "m", mods: ["cmd"], command: "window.minimize"},
+        {label: "Zoom", command: "window.zoom"},
+        {separator: true},
+        {label: "Bring All to Front", command: "window.front"}
+      ]
+    },
+    {
+      title: "Help",
+      items: [
+        {label: "Lube Office Documentation & Shortcuts", command: "app.help"},
+        {label: "OOXML Compatibility Report", command: "app.compatReport"}
+      ]
+    }
+  ]
+}

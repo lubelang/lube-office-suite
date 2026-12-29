@@ -1,0 +1,175 @@
+// cli.lube - Headless CLI Argument Parser, OOXML Converter, Formula Evaluator & Package Inspector
+import fs
+import loffice_os
+import "state"
+import "formula_engine"
+import "ooxml_word"
+import "ooxml_excel"
+import "ooxml_ppt"
+import "ooxml_suite"
+
+fn parse_cli_args(raw_args: List): Object {
+  mut opts = {
+    mode: "gui",
+    dev: false,
+    web_only: false,
+    port: 0,
+    startApp: "",
+    paths: str[],
+    inPath: "",
+    outPath: "",
+    cellTarget: ""
+  }
+  mut i = 0
+  while i < len(raw_args) {
+    imut a = str(raw_args[i])
+    if a == "-v" or a == "--version" {
+      opts.mode = "version"
+    } else if a == "-h" or a == "--help" {
+      opts.mode = "help"
+    } else if a == "-s" or a == "--status" {
+      opts.mode = "status"
+    } else if a == "--dev" or a == "--hot" {
+      opts.dev = true
+    } else if a == "--web" {
+      opts.web_only = true
+    } else if a == "--word" {
+      opts.startApp = "word"
+    } else if a == "--excel" {
+      opts.startApp = "excel"
+    } else if a == "--powerpoint" or a == "--ppt" {
+      opts.startApp = "powerpoint"
+    } else if a == "--onenote" {
+      opts.startApp = "onenote"
+    } else if a == "--outlook" {
+      opts.startApp = "outlook"
+    } else if a == "--port" and i + 1 < len(raw_args) {
+      i += 1
+      opts.port = Number(raw_args[i], 0)
+    } else if a == "convert" and i + 2 < len(raw_args) {
+      opts.mode = "convert"
+      opts.inPath = str(raw_args[i + 1])
+      opts.outPath = str(raw_args[i + 2])
+      i += 2
+    } else if a == "eval" and i + 1 < len(raw_args) {
+      opts.mode = "eval"
+      opts.inPath = str(raw_args[i + 1])
+      i += 1
+      if i + 1 < len(raw_args) and not str(raw_args[i + 1]).starts_with("-") {
+        opts.cellTarget = str(raw_args[i + 1])
+        i += 1
+      }
+    } else if a == "inspect" and i + 1 < len(raw_args) {
+      opts.mode = "inspect"
+      opts.inPath = str(raw_args[i + 1])
+      i += 1
+    } else if not a.starts_with("-") {
+      opts.paths.push(a)
+    }
+    i += 1
+  }
+  return opts
+}
+
+fn print_cli_version() {
+  print("Lube Office Suite (loffice) v" + LOFFICE_VERSION + " — 100% Microsoft Office OOXML Compatible (Lube + Pure C99)")
+}
+
+fn print_cli_help() {
+  print_cli_version()
+  print("")
+  print("Usage:")
+  print("  loffice [file.docx|file.xlsx|file.pptx|file.csv]   Open Lube Office desktop suite")
+  print("  loffice --word | --excel | --powerpoint            Launch directly into module")
+  print("  loffice --onenote | --outlook                      Launch OneNote or Outlook module")
+  print("  loffice convert <input> <output>                   Convert .docx/.xlsx/.pptx/.csv/.md/.html/.rtf")
+  print("  loffice eval <workbook.xlsx> [Sheet!Cell]          Recalculate & print Excel workbook formulas")
+  print("  loffice inspect <file.docx|xlsx|pptx>              Inspect ECMA-376 OPC ZIP parts & sizes")
+  print("  loffice --dev | --web [--port N]                   Live hot-reload dev mode / browser server")
+  print("  loffice --status | --version | --help              Show runtime status, version, or help")
+}
+
+fn print_cli_status() {
+  imut lock_p = "{loffice_home_dir()}/server.json"
+  if fs.exists(lock_p) {
+    print("Lube Office server state (" + lock_p + "):")
+    print(read_file(lock_p).trim())
+  } else {
+    print("Lube Office server: no active lockfile at " + lock_p)
+  }
+}
+
+fn execute_cli_inspect(opts: Object): Number {
+  if not fs.exists(opts.inPath) {
+    print("loffice inspect: file not found:", opts.inPath)
+    return 1
+  }
+  imut pkg = loffice_os.zip_read(opts.inPath)
+  if not get(pkg, "ok", false) {
+    print("loffice inspect error:", get(pkg, "error", "Invalid archive"))
+    return 1
+  }
+  print("OOXML OPC Archive:", opts.inPath, "(" + str(len(pkg.entries)) + " parts)")
+  for ent in pkg.entries {
+    print("  -", ent.name, "(" + str(int(ent.size)) + " bytes)")
+  }
+  return 0
+}
+
+fn execute_cli_convert(opts: Object): Number {
+  if not fs.exists(opts.inPath) {
+    print("loffice convert: input not found:", opts.inPath)
+    return 1
+  }
+  imut opened = open_any_office_file(opts.inPath)
+  if not get(opened, "ok", false) {
+    print("loffice convert open failed:", get(opened, "error", "unknown"))
+    return 1
+  }
+  imut doc = opened.document
+  imut saved = save_any_office_doc(doc, opts.outPath)
+  if not get(saved, "ok", false) {
+    print("loffice convert save failed:", get(saved, "error", "unknown"))
+    return 1
+  }
+  print("Converted", opts.inPath, "->", opts.outPath)
+  return 0
+}
+
+fn execute_cli_eval(opts: Object): Number {
+  if not fs.exists(opts.inPath) {
+    print("loffice eval: file not found:", opts.inPath)
+    return 1
+  }
+  imut opened = open_excel_file(opts.inPath)
+  if not get(opened, "ok", false) {
+    print("loffice eval failed:", get(opened, "error", "unknown"))
+    return 1
+  }
+  mut wb = opened.document
+  recalc_workbook(&wb)
+  if opts.cellTarget != "" {
+    mut s_idx = 0
+    mut c_ref = opts.cellTarget
+    imut bang = c_ref.index_of("!")
+    if bang >= 0 {
+      imut s_name = c_ref.slice(0, bang).replace("'", "")
+      c_ref = c_ref.slice(bang + 1)
+      for idx, sh in wb.sheets {
+        if str(sh.name) == s_name { s_idx = idx }
+      }
+    }
+    imut res = eval_workbook_cell(&wb, s_idx, c_ref)
+    print(c_ref.upper() + " =", get(res, "value", ""))
+    return 0
+  }
+  for sh in wb.sheets {
+    print("=== Sheet:", sh.name, "===")
+    for cref, cell in sh.cells {
+      if has(cell, "f") and str(cell.f) != "" {
+        print(" ", cref, ":", cell.f, "=>", get(cell, "v", ""))
+      }
+    }
+  }
+  return 0
+}

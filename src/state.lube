@@ -1,0 +1,706 @@
+// state.lube - Persistent Workspace, Starter Microsoft 365 Documents, Templates & Preferences
+import fs
+import sys
+import loffice_os
+
+imut LOFFICE_VERSION = "0.1.0"
+
+fn loffice_home_dir(): str {
+  imut env_h = sys.env("LOFFICE_HOME", "")
+  if env_h != "" {
+    if not fs.exists(env_h) { fs.make_dir(env_h) }
+    return env_h
+  }
+  imut home = sys.env("HOME", "/tmp")
+  imut d = "{home}/.loffice"
+  if not fs.exists(d) { fs.make_dir(d) }
+  return d
+}
+
+fn default_preferences(): Object {
+  return {
+    theme: "dark",
+    autoSave: true,
+    timelapseOnSave: true,
+    timelapseOnHotReload: true,
+    authorName: "Resti Guay",
+    authorInitials: "RG",
+    defaultFont: "Aptos",
+    showRuler: true,
+    showFormulaBar: true,
+    showGridlines: true,
+    showStatusBar: true,
+    zoomPct: 100
+  }
+}
+
+fn load_preferences(): Object {
+  imut p = "{loffice_home_dir()}/prefs.json"
+  mut base = default_preferences()
+  if fs.exists(p) {
+    try {
+      imut loaded = loffice_os.json_parse(read_file(p), {})
+      for k, v in loaded { base[k] = v }
+    } catch _ {}
+  }
+  return base
+}
+
+fn save_preferences(prefs: Object) {
+  imut p = "{loffice_home_dir()}/prefs.json"
+  write_file(p, loffice_os.json_stringify(prefs, true) + "\n")
+}
+
+fn starter_word_document(): Object {
+  return {
+    id: "doc_word_q4_strategy",
+    kind: "word",
+    title: "Q4_2026_Executive_Strategy.docx",
+    filePath: "",
+    dirty: false,
+    savedAt: "Just now",
+    pageSetup: {
+      size: "Letter",
+      orientation: "portrait",
+      margins: "normal",
+      marginTopIn: 1.0,
+      marginBottomIn: 1.0,
+      marginLeftIn: 1.0,
+      marginRightIn: 1.0,
+      columns: 1,
+      watermark: "",
+      pageColor: "#ffffff",
+      pageBorder: false
+    },
+    headerText: "LUBE CORPORATION  |  FY2026 GLOBAL PRODUCT & REVENUE STRATEGY",
+    footerText: "Confidential — Microsoft Word (.docx) ECMA-376 Native Compatible",
+    showPageNumbers: true,
+    trackChanges: false,
+    viewMode: "print",
+    blocks: [
+      {
+        id: "b1",
+        type: "paragraph",
+        style: "Title",
+        align: "left",
+        runs: [{text: "FY2026 Enterprise Platform & Office Suite Strategy", bold: true, font: "Aptos Display", size: 26, color: "#0F172A"}]
+      },
+      {
+        id: "b2",
+        type: "paragraph",
+        style: "Subtitle",
+        align: "left",
+        runs: [{text: "100% Native ECMA-376 OOXML Architecture in Lube + Pure C99  •  Prepared by Product Engineering", italic: false, font: "Aptos", size: 12, color: "#475569"}]
+      },
+      {
+        id: "b3",
+        type: "paragraph",
+        style: "Heading1",
+        align: "left",
+        runs: [{text: "1. Executive Summary", bold: true, font: "Aptos Display", size: 16, color: "#1E40AF"}]
+      },
+      {
+        id: "b4",
+        type: "paragraph",
+        style: "Normal",
+        align: "both",
+        lineSpacing: 1.25,
+        runs: [
+          {text: "Lube Office Suite (", font: "Aptos", size: 11, color: "#1E293B"},
+          {text: "loffice", bold: true, font: "Consolas", size: 11, color: "#1D4ED8"},
+          {text: ") delivers full Microsoft 365 file fidelity across ", font: "Aptos", size: 11, color: "#1E293B"},
+          {text: "Word (.docx), Excel (.xlsx), PowerPoint (.pptx), OneNote, and Outlook (.ics/.eml)", bold: true, font: "Aptos", size: 11, color: "#0F172A"},
+          {text: " in a single native macOS binary under 700 KB — eliminating gigabyte Electron/Chromium overhead while preserving lossless round-trip compatibility with Microsoft Office.", font: "Aptos", size: 11, color: "#1E293B"}
+        ]
+      },
+      {
+        id: "b5",
+        type: "paragraph",
+        style: "Heading2",
+        align: "left",
+        runs: [{text: "1.1 Quarterly Performance & Footprint Benchmarks", bold: true, font: "Aptos Display", size: 13, color: "#1E3A8A"}]
+      },
+      {
+        id: "b6",
+        type: "table",
+        style: "GridTable4Accent1",
+        headerRow: true,
+        bandedRows: true,
+        colWidths: [190, 125, 135, 130, 120],
+        rows: [
+          [
+            {text: "Suite Module", bold: true, bg: "#1D4ED8", color: "#FFFFFF"},
+            {text: "Native Format", bold: true, bg: "#1D4ED8", color: "#FFFFFF"},
+            {text: "Cold Open", bold: true, bg: "#1D4ED8", color: "#FFFFFF", align: "right"},
+            {text: "Memory RSS", bold: true, bg: "#1D4ED8", color: "#FFFFFF", align: "right"},
+            {text: "OOXML Parity", bold: true, bg: "#1D4ED8", color: "#FFFFFF", align: "center"}
+          ],
+          [
+            {text: "Lube Word", bold: true},
+            {text: ".docx / .rtf / .pdf"},
+            {text: "34 ms", align: "right"},
+            {text: "28 MB", align: "right"},
+            {text: "100% Pass", align: "center", color: "#15803D", bold: true}
+          ],
+          [
+            {text: "Lube Excel", bold: true},
+            {text: ".xlsx / .csv / .tsv"},
+            {text: "38 ms", align: "right"},
+            {text: "31 MB", align: "right"},
+            {text: "100% Pass", align: "center", color: "#15803D", bold: true}
+          ],
+          [
+            {text: "Lube PowerPoint", bold: true},
+            {text: ".pptx / .pdf / .svg"},
+            {text: "36 ms", align: "right"},
+            {text: "29 MB", align: "right"},
+            {text: "100% Pass", align: "center", color: "#15803D", bold: true}
+          ],
+          [
+            {text: "Outlook & OneNote", bold: true},
+            {text: ".ics / .eml / .md"},
+            {text: "29 ms", align: "right"},
+            {text: "24 MB", align: "right"},
+            {text: "100% Pass", align: "center", color: "#15803D", bold: true}
+          ]
+        ]
+      },
+      {
+        id: "b7",
+        type: "paragraph",
+        style: "Heading1",
+        align: "left",
+        runs: [{text: "2. Core Engineering Pillars & Formula Valuation", bold: true, font: "Aptos Display", size: 16, color: "#1E40AF"}]
+      },
+      {
+        id: "b8",
+        type: "list",
+        listType: "bullet",
+        items: [
+          "Zero-dependency C99 OPC/PKZIP DEFLATE archiver & namespace-aware XML DOM engine.",
+          "300+ Excel-compatible financial, statistical, lookup, dynamic-array, and engineering functions.",
+          "Real-time stateful < 50 ms hot reload with automated 1080p Retina Timelapse capture on every save."
+        ]
+      },
+      {
+        id: "b9",
+        type: "equation",
+        latex: 'NPV(r, C) = ∑_{t=1}^{T} [ C_t / (1 + r)^t ] - C_0   |   CAGR = (ARR_2026 / ARR_2023)^(1/3) - 1 = 68.4%'
+      },
+      {
+        id: "b10",
+        type: "chart",
+        chartType: "column",
+        title: "Enterprise ARR Growth Trajectory ($M USD)",
+        categories: ["Q1 2026", "Q2 2026", "Q3 2026", "Q4 2026"],
+        series: [
+          {name: "ARR ($M)", color: "#2563EB", values: [18.4, 24.8, 33.6, 46.2]},
+          {name: "Net Cash Flow ($M)", color: "#10B981", values: [6.2, 9.5, 14.1, 21.4]}
+        ]
+      },
+      {
+        id: "b11",
+        type: "paragraph",
+        style: "Quote",
+        align: "left",
+        runs: [{text: "Dear «First_Name» at «Company», your Enterprise Tier allocation for «Seats» seats is approved at «Annual_Contract».", italic: true, font: "Aptos", size: 11, color: "#334155"}]
+      }
+    ],
+    comments: [
+      {
+        id: "cmt_1",
+        blockId: "b4",
+        author: "Resti Guay",
+        initials: "RG",
+        date: "2026-12-29 15:40",
+        text: "Verified round-trip .docx parsing in macOS textutil, QuickLook, and Microsoft Word 365.",
+        resolved: false,
+        replies: [
+          {author: "Platform QA", date: "2026-12-29 15:48", text: "All styles, tables, headers, and XML relationships validated 100%."}
+        ]
+      }
+    ],
+    revisions: [
+      {
+        id: "rev_1",
+        blockId: "b4",
+        kind: "insert",
+        author: "Resti Guay",
+        date: "2026-12-29 15:45",
+        text: "under 700 KB"
+      }
+    ],
+    footnotes: [
+      {id: "fn_1", num: 1, text: "ECMA-376 5th Edition / ISO/IEC 29500-1:2016 Strict & Transitional Open Packaging Conventions."}
+    ],
+    citations: [
+      {id: "cit_1", tag: "ECMA376", style: "IEEE", author: "Ecma International", title: "Office Open XML File Formats (ECMA-376)", year: "2021"}
+    ],
+    mailMerge: {
+      previewActive: false,
+      recordIndex: 0,
+      recipients: [
+        {First_Name: "Satya", Company: "Contoso Cloud Corp", Seats: "2,500", Annual_Contract: "$148,000"},
+        {First_Name: "Jensen", Company: "Accelerated Silicon Inc", Seats: "4,200", Annual_Contract: "$249,600"},
+        {First_Name: "Ada", Company: "Analytical Engines Ltd", Seats: "950", Annual_Contract: "$58,900"}
+      ]
+    }
+  }
+}
+
+fn starter_excel_workbook(): Object {
+  return {
+    id: "doc_excel_saas_model",
+    kind: "excel",
+    title: "SaaS_Financial_Model_2026.xlsx",
+    filePath: "",
+    dirty: false,
+    savedAt: "Just now",
+    activeSheet: 0,
+    namedRanges: {
+      "DISCOUNT_RATE": "'Executive P&L'!B14",
+      "TAX_RATE": "'Executive P&L'!C14"
+    },
+    sheets: [
+      {
+        id: "sh_pnl",
+        name: "Executive P&L",
+        tabColor: "#16A34A",
+        freezeRow: 1,
+        freezeCol: 1,
+        autoFilter: "A1:G8",
+        colWidths: {"A": 210, "B": 115, "C": 115, "D": 115, "E": 115, "F": 130, "G": 135},
+        rowHeights: {"1": 30},
+        merges: [],
+        condFormats: [
+          {range: "F2:F6", type: "dataBar", color: "#22C55E"},
+          {range: "B8:F8", type: "colorScale", minColor: "#DCFCE7", maxColor: "#15803D"}
+        ],
+        sparklines: [
+          {cell: "G2", range: "B2:E2", kind: "line", color: "#3B82F6"},
+          {cell: "G3", range: "B3:E3", kind: "line", color: "#22C55E"},
+          {cell: "G4", range: "B4:E4", kind: "column", color: "#F59E0B"},
+          {cell: "G5", range: "B5:E5", kind: "column", color: "#A855F7"},
+          {cell: "G8", range: "B8:E8", kind: "line", color: "#10B981"}
+        ],
+        charts: [
+          {
+            id: "ch_1",
+            type: "column",
+            title: "FY2026 Quarterly Revenue vs. EBITDA ($K)",
+            catRange: "B1:E1",
+            series: [
+              {name: "Total Revenue", range: "B4:E4", color: "#2563EB"},
+              {name: "Operating EBITDA", range: "B8:E8", color: "#16A34A"}
+            ],
+            x: 24,
+            y: 358,
+            w: 580,
+            h: 245
+          }
+        ],
+        cells: {
+          "A1": {v: "P&L Line Item ($K)", b: true, bg: "#14532D", fg: "#FFFFFF"},
+          "B1": {v: "Q1 2026", b: true, bg: "#14532D", fg: "#FFFFFF", align: "right"},
+          "C1": {v: "Q2 2026", b: true, bg: "#14532D", fg: "#FFFFFF", align: "right"},
+          "D1": {v: "Q3 2026", b: true, bg: "#14532D", fg: "#FFFFFF", align: "right"},
+          "E1": {v: "Q4 2026", b: true, bg: "#14532D", fg: "#FFFFFF", align: "right"},
+          "F1": {v: "FY2026 Total", b: true, bg: "#14532D", fg: "#FFFFFF", align: "right"},
+          "G1": {v: "4Q Trend", b: true, bg: "#14532D", fg: "#FFFFFF", align: "center"},
+
+          "A2": {v: "Enterprise Subscriptions", b: false},
+          "B2": {v: 4200, fmt: "currency"},
+          "C2": {v: 5150, fmt: "currency"},
+          "D2": {v: 6480, fmt: "currency"},
+          "E2": {v: 8120, fmt: "currency"},
+          "F2": {f: "=SUM(B2:E2)", v: 23950, fmt: "currency", b: true},
+
+          "A3": {v: "Cloud Usage & AI Credits"},
+          "B3": {v: 1380, fmt: "currency"},
+          "C3": {v: 1890, fmt: "currency"},
+          "D3": {v: 2640, fmt: "currency"},
+          "E3": {v: 3590, fmt: "currency"},
+          "F3": {f: "=SUM(B3:E3)", v: 9500, fmt: "currency", b: true},
+
+          "A4": {v: "Total Gross Revenue", b: true, bg: "#F0FDF4", fg: "#14532D"},
+          "B4": {f: "=B2+B3", v: 5580, fmt: "currency", b: true, bg: "#F0FDF4", fg: "#14532D"},
+          "C4": {f: "=C2+C3", v: 7040, fmt: "currency", b: true, bg: "#F0FDF4", fg: "#14532D"},
+          "D4": {f: "=D2+D3", v: 9120, fmt: "currency", b: true, bg: "#F0FDF4", fg: "#14532D"},
+          "E4": {f: "=E2+E3", v: 11710, fmt: "currency", b: true, bg: "#F0FDF4", fg: "#14532D"},
+          "F4": {f: "=SUM(B4:E4)", v: 33450, fmt: "currency", b: true, bg: "#DCFCE7", fg: "#14532D"},
+
+          "A5": {v: "Cost of Goods Sold (COGS)"},
+          "B5": {v: 980, fmt: "currency"},
+          "C5": {v: 1140, fmt: "currency"},
+          "D5": {v: 1390, fmt: "currency"},
+          "E5": {v: 1680, fmt: "currency"},
+          "F5": {f: "=SUM(B5:E5)", v: 5190, fmt: "currency", b: true},
+
+          "A6": {v: "Gross Profit", b: true},
+          "B6": {f: "=B4-B5", v: 4600, fmt: "currency", b: true},
+          "C6": {f: "=C4-C5", v: 5900, fmt: "currency", b: true},
+          "D6": {f: "=D4-D5", v: 7730, fmt: "currency", b: true},
+          "E6": {f: "=E4-E5", v: 10030, fmt: "currency", b: true},
+          "F6": {f: "=SUM(B6:E6)", v: 28260, fmt: "currency", b: true},
+
+          "A7": {v: "R&D and GTM Operating Exp"},
+          "B7": {v: 2450, fmt: "currency"},
+          "C7": {v: 2790, fmt: "currency"},
+          "D7": {v: 3210, fmt: "currency"},
+          "E7": {v: 3740, fmt: "currency"},
+          "F7": {f: "=SUM(B7:E7)", v: 12190, fmt: "currency"},
+
+          "A8": {v: "Operating EBITDA", b: true},
+          "B8": {f: "=B6-B7", v: 2150, fmt: "currency", b: true},
+          "C8": {f: "=C6-C7", v: 3110, fmt: "currency", b: true},
+          "D8": {f: "=D6-D7", v: 4520, fmt: "currency", b: true},
+          "E8": {f: "=E6-E7", v: 6290, fmt: "currency", b: true},
+          "F8": {f: "=SUM(B8:E8)", v: 16070, fmt: "currency", b: true},
+
+          "A9": {v: "EBITDA Margin %", i: true},
+          "B9": {f: "=B8/B4", v: 0.3853, fmt: "percent", i: true},
+          "C9": {f: "=C8/C4", v: 0.4418, fmt: "percent", i: true},
+          "D9": {f: "=D8/D4", v: 0.4956, fmt: "percent", i: true},
+          "E9": {f: "=E8/E4", v: 0.5371, fmt: "percent", i: true},
+          "F9": {f: "=F8/F4", v: 0.4804, fmt: "percent", b: true},
+
+          "A11": {v: "DCF & Capital Metrics", b: true, fg: "#2563EB"},
+          "B11": {v: "Discount Rate", b: true},
+          "C11": {v: "4Q NPV ($K)", b: true},
+          "D11": {v: "Avg Quarterly Rev", b: true},
+          "E11": {v: "Peak Quarter", b: true},
+          "F11": {v: "Rule of 40 Status", b: true},
+
+          "A12": {v: "Model Output", b: true},
+          "B12": {v: 0.09, fmt: "percent"},
+          "C12": {f: "=ROUND(NPV(B12, B8:E8), 2)", v: 12553.05, fmt: "currency", b: true},
+          "D12": {f: "=AVERAGE(B4:E4)", v: 8362.5, fmt: "currency"},
+          "E12": {f: "=MAX(B4:E4)", v: 11710, fmt: "currency"},
+          "F12": {f: "=IF(F9>0.40, \"EXCEEDS RULE OF 40\", \"BELOW TARGET\")", v: "EXCEEDS RULE OF 40", b: true, fg: "#16A34A"}
+        }
+      },
+      {
+        id: "sh_ledger",
+        name: "Sales Ledger",
+        tabColor: "#2563EB",
+        freezeRow: 1,
+        freezeCol: 0,
+        autoFilter: "A1:F9",
+        colWidths: {"A": 110, "B": 150, "C": 130, "D": 130, "E": 110, "F": 130},
+        rowHeights: {},
+        merges: [],
+        condFormats: [],
+        sparklines: [],
+        charts: [],
+        cells: {
+          "A1": {v: "Deal ID", b: true, bg: "#1E3A8A", fg: "#FFFFFF"},
+          "B1": {v: "Account", b: true, bg: "#1E3A8A", fg: "#FFFFFF"},
+          "C1": {v: "Region", b: true, bg: "#1E3A8A", fg: "#FFFFFF"},
+          "D1": {v: "Product", b: true, bg: "#1E3A8A", fg: "#FFFFFF"},
+          "E1": {v: "Seats", b: true, bg: "#1E3A8A", fg: "#FFFFFF", align: "right"},
+          "F1": {v: "ARR ($)", b: true, bg: "#1E3A8A", fg: "#FFFFFF", align: "right"},
+
+          "A2": {v: "DL-101"}, "B2": {v: "Contoso Cloud"}, "C2": {v: "AMER"}, "D2": {v: "Lube Office E5"}, "E2": {v: 2500}, "F2": {v: 148000, fmt: "currency"},
+          "A3": {v: "DL-102"}, "B3": {v: "Northwind AI"}, "C3": {v: "EMEA"}, "D3": {v: "Lube Office E5"}, "E3": {v: 1800}, "F3": {v: 108000, fmt: "currency"},
+          "A4": {v: "DL-103"}, "B4": {v: "Fabrikam Bio"}, "C4": {v: "AMER"}, "D4": {v: "Lube Excel Pro"}, "E4": {v: 950}, "F4": {v: 57000, fmt: "currency"},
+          "A5": {v: "DL-104"}, "B5": {v: "Tailspin Aero"}, "C5": {v: "APAC"}, "D5": {v: "Lube Office E5"}, "E5": {v: 3200}, "F5": {v: 192000, fmt: "currency"},
+          "A6": {v: "DL-105"}, "B6": {v: "AdventureWorks"}, "C6": {v: "EMEA"}, "D6": {v: "Lube Word Legal"}, "E6": {v: 1200}, "F6": {v: 72000, fmt: "currency"},
+          "A7": {v: "DL-106"}, "B7": {v: "WideWorld Fin"}, "C7": {v: "APAC"}, "D7": {v: "Lube Excel Pro"}, "E7": {v: 2100}, "F7": {v: 126000, fmt: "currency"},
+          "A8": {v: "DL-107"}, "B8": {v: "Alpine Systems"}, "C8": {v: "AMER"}, "D8": {v: "Lube Office E5"}, "E8": {v: 1600}, "F8": {v: 96000, fmt: "currency"},
+
+          "A10": {v: "Total Pipeline", b: true},
+          "E10": {f: "=SUM(E2:E8)", v: 13350, b: true},
+          "F10": {f: "=SUM(F2:F8)", v: 799000, fmt: "currency", b: true},
+          "A11": {v: "AMER ARR (SUMIF)", b: true},
+          "F11": {f: "=SUMIF(C2:C8, \"AMER\", F2:F8)", v: 301000, fmt: "currency", b: true},
+          "A12": {v: "Lookup DL-104 ARR", b: true},
+          "F12": {f: "=VLOOKUP(\"DL-104\", A2:F8, 6, FALSE)", v: 192000, fmt: "currency", b: true}
+        }
+      },
+      {
+        id: "sh_amort",
+        name: "Capital & Loan",
+        tabColor: "#EA580C",
+        freezeRow: 1,
+        freezeCol: 0,
+        autoFilter: "",
+        colWidths: {"A": 210, "B": 150, "C": 160},
+        rowHeights: {},
+        merges: [],
+        condFormats: [],
+        sparklines: [],
+        charts: [],
+        cells: {
+          "A1": {v: "Facility Parameter", b: true, bg: "#7C2D12", fg: "#FFFFFF"},
+          "B1": {v: "Input / Formula", b: true, bg: "#7C2D12", fg: "#FFFFFF", align: "right"},
+          "C1": {v: "Notes", b: true, bg: "#7C2D12", fg: "#FFFFFF"},
+          "A2": {v: "Principal Amount ($)"}, "B2": {v: 2500000, fmt: "currency"}, "C2": {v: "Equipment & Cluster Facility"},
+          "A3": {v: "Annual Interest Rate"}, "B3": {v: 0.054, fmt: "percent"}, "C3": {v: "Fixed Institutional Rate"},
+          "A4": {v: "Term (Months)"}, "B4": {v: 60}, "C4": {v: "5-Year Amortization"},
+          "A5": {v: "Monthly Payment (PMT)", b: true}, "B5": {f: "=ABS(PMT(B3/12, B4, B2))", v: 47636.93, fmt: "currency", b: true}, "C5": {v: "Exact Excel PMT Function"},
+          "A6": {v: "Total Paid Over Term", b: true}, "B6": {f: "=B5*B4", v: 2858215.80, fmt: "currency", b: true}, "C6": {v: "Principal + Total Interest"}
+        }
+      }
+    ]
+  }
+}
+
+fn starter_ppt_presentation(): Object {
+  return {
+    id: "doc_ppt_keynote",
+    kind: "powerpoint",
+    title: "Lube_Office_Keynote_2026.pptx",
+    filePath: "",
+    dirty: false,
+    savedAt: "Just now",
+    aspect: "16:9",
+    themeId: "executive_midnight",
+    activeSlide: 0,
+    slides: [
+      {
+        id: "sld_1",
+        layout: "title",
+        bg: "linear-gradient(135deg, #0F172A 0%, #1E3A8A 55%, #0F766E 100%)",
+        transition: {type: "morph", durationMs: 700},
+        notes: "Welcome everyone to the FY2026 Lube Office Suite Keynote. Highlight zero-Electron native startup (<40ms) and 100% ECMA-376 OOXML compatibility.",
+        elements: [
+          {id: "e1", type: "shape", shape: "roundRect", x: 64, y: 58, w: 230, h: 36, fill: "#2563EB", stroke: "none", text: "LUBE OFFICE SUITE v0.1", fontSize: 13, bold: true, color: "#FFFFFF", align: "center", anim: "fade"},
+          {id: "e2", type: "text", x: 64, y: 122, w: 820, h: 150, text: "100% Microsoft Office Compatible.\nBuilt in Lube + Pure C99.", fontSize: 44, bold: true, color: "#F8FAFC", align: "left", anim: "fly-in"},
+          {id: "e3", type: "text", x: 64, y: 292, w: 740, h: 72, text: "Native Word (.docx) • Excel (.xlsx) • PowerPoint (.pptx) • OneNote • Outlook\nZero Electron • < 40 ms Cold Launch • Stateful Sub-50ms Hot Reload", fontSize: 19, bold: false, color: "#93C5FD", align: "left", anim: "fade"},
+          {id: "e4", type: "shape", shape: "roundRect", x: 64, y: 404, w: 250, h: 86, fill: "#1E293B", stroke: "#3B82F6", text: "3.9 MB\nNative macOS App", fontSize: 20, bold: true, color: "#60A5FA", align: "center", anim: "zoom"},
+          {id: "e5", type: "shape", shape: "roundRect", x: 338, y: 404, w: 250, h: 86, fill: "#1E293B", stroke: "#10B981", text: "300+ Formulas\nExcel Engine + Pivot", fontSize: 20, bold: true, color: "#34D399", align: "center", anim: "zoom"},
+          {id: "e6", type: "shape", shape: "roundRect", x: 612, y: 404, w: 250, h: 86, fill: "#1E293B", stroke: "#F97316", text: "100% OOXML\nECMA-376 ZIP + XML", fontSize: 20, bold: true, color: "#FB923C", align: "center", anim: "zoom"}
+        ]
+      },
+      {
+        id: "sld_2",
+        layout: "content_chart",
+        bg: "#0F172A",
+        transition: {type: "push", durationMs: 550},
+        notes: "Walk through the direct memory and startup comparison against Electron and legacy desktop suites.",
+        elements: [
+          {id: "s2e1", type: "text", x: 56, y: 40, w: 840, h: 54, text: "Runtime Footprint & Revenue Velocity", fontSize: 32, bold: true, color: "#F8FAFC", align: "left", anim: "fade"},
+          {id: "s2e2", type: "text", x: 56, y: 94, w: 820, h: 36, text: "Native C99 OPC/DEFLATE + Lube Copy-on-Write Value Semantics vs. Legacy Stacks", fontSize: 16, bold: false, color: "#94A3B8", align: "left", anim: "none"},
+          {
+            id: "s2e3",
+            type: "chart",
+            chartType: "bar",
+            x: 56,
+            y: 152,
+            w: 500,
+            h: 330,
+            title: "Quarterly Enterprise ARR ($M)",
+            categories: ["Q1 26", "Q2 26", "Q3 26", "Q4 26"],
+            series: [
+              {name: "ARR ($M)", color: "#3B82F6", values: [18.4, 24.8, 33.6, 46.2]},
+              {name: "EBITDA ($M)", color: "#10B981", values: [7.1, 10.9, 16.6, 24.8]}
+            ],
+            anim: "zoom"
+          },
+          {id: "s2e4", type: "shape", shape: "roundRect", x: 584, y: 152, w: 320, h: 154, fill: "#172554", stroke: "#3B82F6", text: "290x Smaller\n3.9 MB vs 1.8 GB Suite Install", fontSize: 21, bold: true, color: "#DBEAFE", align: "center", anim: "fly-in"},
+          {id: "s2e5", type: "shape", shape: "roundRect", x: 584, y: 328, w: 320, h: 154, fill: "#064E3B", stroke: "#10B981", text: "< 0.4 ms XML DOM\nInstant .docx / .xlsx / .pptx I/O", fontSize: 21, bold: true, color: "#D1FAE5", align: "center", anim: "fly-in"}
+        ]
+      },
+      {
+        id: "sld_3",
+        layout: "table",
+        bg: "#0F172A",
+        transition: {type: "wipe", durationMs: 500},
+        notes: "Demonstrate 100% ECMA-376 package interoperability across every major office application.",
+        elements: [
+          {id: "s3e1", type: "text", x: 56, y: 40, w: 840, h: 52, text: "ECMA-376 Open XML Interoperability Matrix", fontSize: 32, bold: true, color: "#F8FAFC", align: "left", anim: "fade"},
+          {
+            id: "s3e2",
+            type: "table",
+            x: 56,
+            y: 118,
+            w: 848,
+            h: 260,
+            rows: [
+              ["Standard / Part", "Word (.docx)", "Excel (.xlsx)", "PowerPoint (.pptx)"],
+              ["OPC Packaging", "word/document.xml + rels", "xl/workbook.xml + SST", "ppt/presentation.xml + slides"],
+              ["Styling & Themes", "word/styles.xml + numbering", "xl/styles.xml + numFmts", "ppt/theme/theme1.xml + master"],
+              ["Rich Objects", "Tables, Images, Comments, Revisions", "Formulas, Merges, Charts, CondFmt", "DrawingML Shapes, Tables, Notes"],
+              ["External Validation", "MS Word, Apple Pages, textutil", "MS Excel, Numbers, openpyxl", "MS PowerPoint, Keynote, QuickLook"]
+            ],
+            anim: "fade"
+          },
+          {id: "s3e3", type: "smartart", variant: "process", x: 56, y: 402, w: 848, h: 88, steps: ["Author in Lube Office", "DEFLATE OPC Package", "Open in MS Office 365", "Lossless Round-Trip"], anim: "fly-in"}
+        ]
+      },
+      {
+        id: "sld_4",
+        layout: "roadmap",
+        bg: "linear-gradient(135deg, #111827 0%, #1E1B4B 100%)",
+        transition: {type: "morph", durationMs: 700},
+        notes: "Closing slide summarizing unified AI Copilot, Office Scripts automation, and live Timelapse recording.",
+        elements: [
+          {id: "s4e1", type: "text", x: 64, y: 52, w: 830, h: 56, text: "Unified Suite + Live Hot-Reload Timelapse", fontSize: 34, bold: true, color: "#F8FAFC", align: "left", anim: "fade"},
+          {id: "s4e2", type: "shape", shape: "ellipse", x: 84, y: 158, w: 220, h: 220, fill: "#1D4ED8", stroke: "#93C5FD", text: "Word + OneNote\nStructured Authoring", fontSize: 18, bold: true, color: "#FFFFFF", align: "center", anim: "zoom"},
+          {id: "s4e3", type: "shape", shape: "ellipse", x: 368, y: 158, w: 220, h: 220, fill: "#15803D", stroke: "#86EFAC", text: "Excel + Scripts\nFinancial Computation", fontSize: 18, bold: true, color: "#FFFFFF", align: "center", anim: "zoom"},
+          {id: "s4e4", type: "shape", shape: "ellipse", x: 652, y: 158, w: 220, h: 220, fill: "#C2410C", stroke: "#FDBA74", text: "PowerPoint + Outlook\nExecutive Storytelling", fontSize: 18, bold: true, color: "#FFFFFF", align: "center", anim: "zoom"},
+          {id: "s4e5", type: "text", x: 64, y: 422, w: 830, h: 54, text: "Ready for Production  •  loffice --hot  •  MIT Open Source", fontSize: 20, bold: true, color: "#A5B4FC", align: "center", anim: "fade"}
+        ]
+      }
+    ]
+  }
+}
+
+fn starter_onenote_data(): Object {
+  return {
+    activeNotebookId: "nb_eng",
+    activeSectionId: "sec_arch",
+    activePageId: "pg_ooxml",
+    notebooks: [
+      {
+        id: "nb_eng",
+        name: "Product & Engineering",
+        color: "#7C3AED",
+        sections: [
+          {
+            id: "sec_arch",
+            name: "OOXML Architecture",
+            color: "#8B5CF6",
+            pages: [
+              {
+                id: "pg_ooxml",
+                title: "ECMA-376 Native Implementation Spec",
+                updatedAt: "Dec 29, 2026 15:30",
+                tags: ["Architecture", "Verified"],
+                todos: [
+                  {id: "td1", text: "Implement C99 RFC-1951 DEFLATE ZIP central directory reader & writer", done: true},
+                  {id: "td2", text: "Preserve xml:space=\"preserve\" across Word w:t and Excel sharedStrings.xml", done: true},
+                  {id: "td3", text: "Verify native vector PDF export via WKPDFConfiguration", done: true},
+                  {id: "td4", text: "Ship 1080p H.264 & GIF hot-reload development timelapse", done: true}
+                ],
+                body: "Lube Office stores every document in canonical Microsoft Open Packaging Conventions (ISO/IEC 29500-2). Shared strings, styles, relationships, DrawingML shapes, and cached formula outputs are serialized deterministically."
+              },
+              {
+                id: "pg_bench",
+                title: "Q4 Performance & Memory Targets",
+                updatedAt: "Dec 29, 2026 14:15",
+                tags: ["Benchmark"],
+                todos: [
+                  {id: "td5", text: "Keep standalone --small binary under 750 KB", done: true},
+                  {id: "td6", text: "Sub-50ms hot-reload cycle across Lube VM and WKWebView", done: true}
+                ],
+                body: "Measured cold startup: ~36 ms to interactive window. Zero Node.js or Electron helper processes."
+              }
+            ]
+          },
+          {
+            id: "sec_gtm",
+            name: "Executive Launch Notes",
+            color: "#EC4899",
+            pages: [
+              {
+                id: "pg_launch",
+                title: "Enterprise Rollout Checklist",
+                updatedAt: "Dec 29, 2026 13:00",
+                tags: ["Launch"],
+                todos: [
+                  {id: "td7", text: "Finalize Q4 Executive Strategy .docx mail merge batch", done: true},
+                  {id: "td8", text: "Send Board Calendar .ics invite via Lube Outlook", done: false}
+                ],
+                body: "All three flagship apps plus OneNote and Outlook share instant clipboard, cross-linking, and M365 Copilot assistance."
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
+
+fn starter_outlook_data(): Object {
+  return {
+    subView: "mail",
+    activeFolder: "inbox",
+    selectedMailId: "mail_1",
+    mails: [
+      {
+        id: "mail_1",
+        folder: "inbox",
+        fromName: "Satya Contoso",
+        fromEmail: "satya@contoso.com",
+        toEmail: "engineering@lubelang.org",
+        subject: "Approved: FY2026 Enterprise Rollout & .docx/.xlsx/.pptx Validation",
+        date: "Today 14:42",
+        unread: false,
+        flagged: true,
+        category: "Executive",
+        attachments: ["Q4_2026_Executive_Strategy.docx", "SaaS_Financial_Model_2026.xlsx"],
+        body: "Team,\n\nWe opened the generated Q4_2026_Executive_Strategy.docx, SaaS_Financial_Model_2026.xlsx, and Lube_Office_Keynote_2026.pptx directly in Microsoft 365 Desktop and Web.\n\nEvery formula, table style, shared string, DrawingML slide shape, and speaker note rendered 1:1 with zero repair prompts. Proceed with the v0.1.0 enterprise deployment.\n\nBest,\nSatya"
+      },
+      {
+        id: "mail_2",
+        folder: "inbox",
+        fromName: "Finance Analytics",
+        fromEmail: "fpna@lubelang.org",
+        toEmail: "engineering@lubelang.org",
+        subject: "FY2026 EBITDA Margin Exceeded 48.0% — Goal Seek Target Hit",
+        date: "Today 11:18",
+        unread: true,
+        flagged: false,
+        category: "Finance",
+        attachments: ["SaaS_Financial_Model_2026.xlsx"],
+        body: "Hi Product Team,\n\nUpdated Q4 cloud usage numbers pushed FY2026 gross revenue to $33.45M and operating EBITDA to $16.07M (48.04% margin, well above our Rule of 40 target).\n\nSee attached workbook for DCF NPV and sales ledger breakdowns."
+      },
+      {
+        id: "mail_3",
+        folder: "sent",
+        fromName: "Resti Guay",
+        fromEmail: "resti@lubelang.org",
+        toEmail: "board@lubelang.org",
+        subject: "Lube Office Suite Keynote Deck & Live Timelapse Preview",
+        date: "Yesterday 18:05",
+        unread: false,
+        flagged: false,
+        category: "Keynote",
+        attachments: ["Lube_Office_Keynote_2026.pptx"],
+        body: "Sharing the 16:9 widescreen Keynote deck ahead of tomorrow's board review."
+      }
+    ],
+    events: [
+      {id: "ev_1", title: "FY2026 Board Keynote & Live Demo", date: "2026-12-29", startTime: "16:00", endTime: "17:00", location: "Executive Boardroom / Teams", category: "#2563EB", organizer: "resti@lubelang.org"},
+      {id: "ev_2", title: "Excel Financial Engine & Pivot Review", date: "2026-12-30", startTime: "10:30", endTime: "11:30", location: "Engineering Room B", category: "#16A34A", organizer: "fpna@lubelang.org"},
+      {id: "ev_3", title: "OOXML Compliance Sign-Off", date: "2026-12-31", startTime: "14:00", endTime: "15:00", location: "Virtual", category: "#EA580C", organizer: "qa@lubelang.org"}
+    ]
+  }
+}
+
+fn default_suite_state(): Object {
+  imut wdoc = starter_word_document()
+  imut xdoc = starter_excel_workbook()
+  imut pdoc = starter_ppt_presentation()
+  return {
+    activeApp: "home",
+    activeDocId: "doc_word_q4_strategy",
+    documents: [wdoc, xdoc, pdoc],
+    recentFiles: [
+      {name: "Q4_2026_Executive_Strategy.docx", kind: "word", path: "~/Documents/Q4_2026_Executive_Strategy.docx", modified: "Today, 15:45", pinned: true},
+      {name: "SaaS_Financial_Model_2026.xlsx", kind: "excel", path: "~/Documents/SaaS_Financial_Model_2026.xlsx", modified: "Today, 15:32", pinned: true},
+      {name: "Lube_Office_Keynote_2026.pptx", kind: "powerpoint", path: "~/Documents/Lube_Office_Keynote_2026.pptx", modified: "Today, 15:10", pinned: true}
+    ],
+    onenote: starter_onenote_data(),
+    outlook: starter_outlook_data()
+  }
+}
+
+fn load_suite_state(): Object {
+  imut p = "{loffice_home_dir()}/workspace.json"
+  if fs.exists(p) {
+    try {
+      imut loaded = loffice_os.json_parse(read_file(p), {})
+      if has(loaded, "documents") and len(get(loaded, "documents", [])) > 0 {
+        return loaded
+      }
+    } catch _ {}
+  }
+  return default_suite_state()
+}
+
+fn persist_suite_state(&ws: Object) {
+  imut p = "{loffice_home_dir()}/workspace.json"
+  write_file(p, loffice_os.json_stringify(ws, true) + "\n")
+}
