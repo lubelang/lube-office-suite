@@ -1781,8 +1781,16 @@ static LubeValue fn_script_run(LubeVM *vm, int argc, const LubeValue *argv) {
     fclose(fp);
     sbuf_free(&full_js);
 
-    char cmd[640];
+    char cmd[768];
+#ifdef _WIN32
+    if (_access("C:\\Program Files\\nodejs\\node.exe", 0) == 0) {
+        snprintf(cmd, sizeof(cmd), "\"\"C:\\Program Files\\nodejs\\node.exe\" \"%s\" 2>NUL\"", tmp_js);
+    } else {
+        snprintf(cmd, sizeof(cmd), "node \"%s\" 2>NUL", tmp_js);
+    }
+#else
     snprintf(cmd, sizeof(cmd), "node \"%s\" 2>/dev/null", tmp_js);
+#endif
     FILE *pp = popen(cmd, "r");
     SBuf rbuf;
     sbuf_init_cap(&rbuf, 1024);
