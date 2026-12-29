@@ -11,15 +11,21 @@ REQ_PLUGINS := fs net sys math statistics loffice_os
 
 UNAME := $(shell uname -s 2>/dev/null)
 ARCH  := $(shell uname -m 2>/dev/null)
+EXE   :=
 ifeq ($(UNAME),Darwin)
   CFLAGS       += -fblocks
   PLUGIN_EXT   := .dylib
   PLUGIN_FLAGS := -dynamiclib -Wl,-undefined,dynamic_lookup
   OS_LIBS      := -framework AppKit -framework WebKit -framework Foundation -framework JavaScriptCore -lz
+else ifneq (,$(filter MINGW% MSYS% CYGWIN%,$(UNAME)))
+  EXE          := .exe
+  PLUGIN_EXT   := .dll
+  PLUGIN_FLAGS := -shared -static-libgcc
+  OS_LIBS      := -lz -lpthread
 else
   PLUGIN_EXT   := .so
   PLUGIN_FLAGS := -shared -fPIC
-  OS_LIBS      := -lz -lpthread
+  OS_LIBS      := -lz -lpthread -lm
 endif
 
 .PHONY: all plugin sync-plugins build app dist install uninstall hot test timelapse clean
@@ -42,8 +48,8 @@ plugins/loffice_os$(PLUGIN_EXT): src/c/loffice_os.c | plugins
 	$(CC) $(CFLAGS) $(PLUGIN_FLAGS) -I$(LUBE_DIR)/src -o $@ $< $(OS_LIBS)
 
 build: plugin sync-plugins
-	LUBE_PLUGINS="$(CURDIR)/plugins:$(LUBE_DIR)/plugins" LUBE_SRC="$(LUBE_DIR)/src" $(LUBE) --build --small src/main.lube -o loffice
-	chmod +x loffice
+	LUBE_PLUGINS="plugins" LUBE_SRC="$(LUBE_DIR)/src" $(LUBE) --build --small src/main.lube -o loffice$(EXE)
+	chmod +x loffice$(EXE)
 
 app: build
 ifeq ($(UNAME),Darwin)
@@ -168,10 +174,10 @@ dist: app
 	rm -rf /tmp/loffice_dmg_stage /tmp/loffice_tar_stage
 
 hot: plugin sync-plugins
-	LUBE_PLUGINS="$(CURDIR)/plugins:$(LUBE_DIR)/plugins" $(LUBE) --hot src/main.lube --dev
+	LUBE_PLUGINS="plugins" $(LUBE) --hot src/main.lube --dev
 
 test: plugin sync-plugins
-	LUBE_PLUGINS="$(CURDIR)/plugins:$(LUBE_DIR)/plugins" $(LUBE) tests/run_e2e_tests.lube
+	LUBE_PLUGINS="plugins" $(LUBE) tests/run_e2e_tests.lube
 
 timelapse:
 	@if ls timelapse/frame_*.png >/dev/null 2>&1; then \
