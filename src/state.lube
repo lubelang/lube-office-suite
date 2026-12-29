@@ -3,7 +3,7 @@ import fs
 import sys
 import loffice_os
 
-imut LOFFICE_VERSION = "0.1.0"
+imut LOFFICE_VERSION = "0.1.1"
 
 fn loffice_home_dir(): str {
   imut env_h = sys.env("LOFFICE_HOME", "")
