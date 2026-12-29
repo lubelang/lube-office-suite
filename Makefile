@@ -1,11 +1,11 @@
 # Lube Office Suite (loffice) - 100% Microsoft Office / 365 Compatible Suite in Lube + Pure C99
 VERSION  := 0.1.0
 LUBE_DIR ?= /Volumes/1tb_External/dev/lube
-LUBE     := $(LUBE_DIR)/lube
+LUBE      = $(LUBE_DIR)/lube$(EXE)
 CC       ?= cc
 CFLAGS   ?= -O2 -std=c99 -Wall -Wextra -Wno-unused-parameter
 
-APP_BUNDLE := /Applications/Lube Office.app
+APP_BUNDLE ?= /Applications/Lube Office.app
 LSREGISTER := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 REQ_PLUGINS := fs net sys math statistics loffice_os
 

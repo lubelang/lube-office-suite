@@ -72,32 +72,20 @@ jobs:
           VER="${GITHUB_REF_NAME#v}"
           case "$VER" in [0-9]*) ;; *) VER="0.1.0" ;; esac
           mkdir -p artifacts
+          thin_macho() {
+            if lipo -archs "$2" 2>/dev/null | grep -q " "; then
+              lipo -thin "$1" "$2" -output "$3"
+            else
+              cp -f "$2" "$3"
+            fi
+            codesign --force --sign - "$3" 2>/dev/null || true
+          }
 
-          # 1. Native Apple Silicon (arm64) build + test + .dmg + .tar.gz
-          make clean
-          CFLAGS="-O2 -std=c99 -Wall -Wextra -Wno-unused-parameter -arch arm64" \
-            LUBE_NATIVE_CFLAGS="-arch arm64" \
-            make LUBE_DIR="$RUNNER_TEMP/lube" VERSION="$VER" all test dist
-          cp -f dist/LubeOffice-${VER}-macos-*.dmg "artifacts/LubeOffice-${VER}-macos-arm64.dmg"
-          cp -f dist/loffice-${VER}-macos-*.tar.gz "artifacts/loffice-${VER}-macos-arm64.tar.gz"
-
-          # 2. Intel (x86_64) CLI & plugin tarball
-          make clean
-          CFLAGS="-O2 -std=c99 -Wall -Wextra -Wno-unused-parameter -arch x86_64" \
-            LUBE_NATIVE_CFLAGS="-arch x86_64" \
-            make LUBE_DIR="$RUNNER_TEMP/lube" VERSION="$VER" all
-          PKGX="loffice-${VER}-macos-x86_64"
-          mkdir -p "stage/${PKGX}/plugins"
-          cp -f loffice README.md LICENSE "stage/${PKGX}/"
-          cp -f plugins/*.dylib "stage/${PKGX}/plugins/"
-          cp -R ui resources "stage/${PKGX}/"
-          tar -C stage -czf "artifacts/${PKGX}.tar.gz" "${PKGX}"
-
-          # 3. Universal (arm64 + x86_64) signed .app/.dmg & tarball
+          # 1. Universal (arm64 + x86_64) build + 32-check OOXML test + signed .app/.dmg & tarball
           make clean
           CFLAGS="-O2 -std=c99 -Wall -Wextra -Wno-unused-parameter -arch arm64 -arch x86_64" \
             LUBE_NATIVE_CFLAGS="-arch arm64 -arch x86_64" \
-            make LUBE_DIR="$RUNNER_TEMP/lube" VERSION="$VER" all app
+            make LUBE_DIR="$RUNNER_TEMP/lube" VERSION="$VER" all test app
           lipo -info loffice plugins/loffice_os.dylib
           mkdir -p dmg_univ
           cp -R "/Applications/Lube Office.app" dmg_univ/
@@ -109,6 +97,33 @@ jobs:
           cp -f plugins/*.dylib "stage/${PKGU}/plugins/"
           cp -R ui resources "stage/${PKGU}/"
           tar -C stage -czf "artifacts/${PKGU}.tar.gz" "${PKGU}"
+
+          # 2. Apple Silicon (arm64) thinned .dmg & CLI tarball
+          PKGA="loffice-${VER}-macos-arm64"
+          mkdir -p "stage/${PKGA}/plugins" dmg_arm
+          cp -f README.md LICENSE "stage/${PKGA}/"
+          cp -R ui resources "stage/${PKGA}/"
+          thin_macho arm64 loffice "stage/${PKGA}/loffice"
+          chmod +x "stage/${PKGA}/loffice"
+          for f in plugins/*.dylib; do thin_macho arm64 "$f" "stage/${PKGA}/plugins/$(basename "$f")"; done
+          tar -C stage -czf "artifacts/${PKGA}.tar.gz" "${PKGA}"
+          cp -R "/Applications/Lube Office.app" "dmg_arm/Lube Office.app"
+          thin_macho arm64 loffice "dmg_arm/Lube Office.app/Contents/MacOS/LubeOffice"
+          for f in "dmg_arm/Lube Office.app/Contents/lib/lube/plugins/"*.dylib; do thin_macho arm64 "$f" "$f"; done
+          codesign --force --deep --sign - --identifier dev.lube.office "dmg_arm/Lube Office.app"
+          ln -s /Applications dmg_arm/Applications
+          hdiutil create -volname "Lube Office" -srcfolder dmg_arm -ov -format UDZO "artifacts/LubeOffice-${VER}-macos-arm64.dmg" >/dev/null
+
+          # 3. Intel (x86_64) thinned CLI & plugin tarball
+          PKGX="loffice-${VER}-macos-x86_64"
+          mkdir -p "stage/${PKGX}/plugins"
+          cp -f README.md LICENSE "stage/${PKGX}/"
+          cp -R ui resources "stage/${PKGX}/"
+          thin_macho x86_64 loffice "stage/${PKGX}/loffice"
+          chmod +x "stage/${PKGX}/loffice"
+          for f in plugins/*.dylib; do thin_macho x86_64 "$f" "stage/${PKGX}/plugins/$(basename "$f")"; done
+          lipo -info "stage/${PKGX}/loffice" "stage/${PKGX}/plugins/loffice_os.dylib"
+          tar -C stage -czf "artifacts/${PKGX}.tar.gz" "${PKGX}"
       - uses: actions/upload-artifact@v4
         with:
           name: loffice-macos
@@ -130,18 +145,23 @@ jobs:
           install: make zip git mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-zlib
       - name: Build Lube toolchain & Lube Office Suite on Windows
         run: |
+          export PATH="/ucrt64/bin:$PATH:/c/Program Files/nodejs"
+          mkdir -p "/$(pwd | cut -d/ -f2)/tmp" /c/tmp
           LUBE_TMP="/tmp/lube-win"
           rm -rf "$LUBE_TMP"
           git clone --depth 1 https://github.com/lubelang/lube.git "$LUBE_TMP"
           LDFLAGS="-static -s" make -C "$LUBE_TMP" -j4
-          LUBE_NATIVE_CFLAGS="-static-libgcc" make LUBE_DIR="$LUBE_TMP"
+          LUBE_WIN="$(cygpath -m "$LUBE_TMP")"
+          WIN_BIN="$(cygpath -m /ucrt64/bin)"
+          export CC="${WIN_BIN}/gcc.exe -B${WIN_BIN}"
+          LUBE_NATIVE_CFLAGS="-static-libgcc" make LUBE_DIR="$LUBE_WIN" CC="$CC"
           for dll in $(ldd loffice.exe plugins/*.dll | awk '/\/ucrt64\/bin\// {print $3}' | sort -u); do
             cp -f "$dll" ./
             cp -f "$dll" plugins/
           done
           ./loffice.exe --version
           ./loffice.exe --help
-          make test LUBE_DIR="$LUBE_TMP"
+          make test LUBE_DIR="$LUBE_WIN" CC="$CC"
       - name: Package Windows (x86_64) zip
         run: |
           VER="${GITHUB_REF_NAME#v}"
