@@ -135,6 +135,12 @@ function syncNativeTitlebarRects() {
 }
 
 export function renderApp() {
+  const prevApp = state.ws.activeApp;
+  const activeDocBefore = getActiveDoc();
+  const prevSheetKey = activeDocBefore ? `${prevApp}:${activeDocBefore.id}:${activeDocBefore.activeSheet || 0}` : "";
+  const prevXlVp = appEl.querySelector("#xl-grid-viewport");
+  const savedXlScroll = prevXlVp ? { top: prevXlVp.scrollTop, left: prevXlVp.scrollLeft } : null;
+
   const isLight = state.prefs.theme === "light";
   document.documentElement.className = isLight ? "theme-light" : "";
   document.documentElement.style.setProperty("--accent-cur", accentForApp(state.ws.activeApp));
@@ -247,7 +253,7 @@ export function renderApp() {
           <span class="sb-badge">Lube C99 VM  •  Hot Reloads: ${state.hotCount}  •  Frames: ${state.snapSeq}</span>
         </div>
         <div class="sb-right">
-          <span>${statusExtra}</span>
+          <span id="xl-status-summary">${statusExtra}</span>
           <span>${state.prefs.zoomPct}%</span>
           <input type="range" class="sb-zoom-slider" min="50" max="200" value="${state.prefs.zoomPct}" id="zoom-slider" />
         </div>
@@ -263,6 +269,17 @@ export function renderApp() {
   else if (state.ws.activeApp === "powerpoint" && activeDoc) bindPptEvents(appEl, activeDoc, state, renderApp, persistWs);
   else if (state.ws.activeApp === "onenote") bindOneNoteEvents(appEl, state, renderApp, persistWs);
   else if (state.ws.activeApp === "outlook") bindOutlookEvents(appEl, state, renderApp, persistWs, rpc);
+
+  if (savedXlScroll && state.ws.activeApp === "excel" && activeDoc) {
+    const nextSheetKey = `excel:${activeDoc.id}:${activeDoc.activeSheet || 0}`;
+    if (prevSheetKey === nextSheetKey) {
+      const nextXlVp = appEl.querySelector("#xl-grid-viewport");
+      if (nextXlVp) {
+        nextXlVp.scrollTop = savedXlScroll.top;
+        nextXlVp.scrollLeft = savedXlScroll.left;
+      }
+    }
+  }
 
   if (state.showCopilot) bindCopilotEvents(appEl, state, activeDoc, renderApp, persistWs, rpc);
 

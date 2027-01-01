@@ -9,11 +9,85 @@ function esc(s) {
   return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+function getSelectionBounds(selStart, selEnd) {
+  const a = parseCellAddr(selStart) || parseCellAddr("A1");
+  const b = parseCellAddr(selEnd || selStart) || a;
+  const r0 = Math.min(a.row, b.row), r1 = Math.max(a.row, b.row);
+  const c0 = Math.min(a.col, b.col), c1 = Math.max(a.col, b.col);
+  return { r0, r1, c0, c1, activeRow: a.row, activeCol: a.col, multi: r1 > r0 || c1 > c0 };
+}
+
+function formatSelectionLabel(selStart, selEnd) {
+  const b = getSelectionBounds(selStart, selEnd);
+  const tl = `${idxToCol(b.c0)}${b.r0 + 1}`;
+  if (!b.multi) return tl;
+  return `${tl}:${idxToCol(b.c1)}${b.r1 + 1}`;
+}
+
+function applyExcelSelectionDom(root, wb, state) {
+  const xui = ensureExcelUiState(state);
+  const sheet = (wb.sheets || [])[wb.activeSheet || 0];
+  const bounds = getSelectionBounds(xui.selStart, xui.selEnd);
+
+  root.querySelectorAll(".xl-autofill-dot").forEach((dot) => dot.remove());
+
+  root.querySelectorAll("[data-cell]").forEach((td) => {
+    const r = Number(td.dataset.r);
+    const c = Number(td.dataset.c);
+    const inRange = r >= bounds.r0 && r <= bounds.r1 && c >= bounds.c0 && c <= bounds.c1;
+    const isActive = r === bounds.activeRow && c === bounds.activeCol;
+    const isTop = inRange && r === bounds.r0;
+    const isRight = inRange && c === bounds.c1;
+    const isBottom = inRange && r === bounds.r1;
+    const isLeft = inRange && c === bounds.c0;
+    const isBr = inRange && r === bounds.r1 && c === bounds.c1;
+
+    td.classList.toggle("in-range", inRange);
+    td.classList.toggle("multi-range", inRange && bounds.multi);
+    td.classList.toggle("active-cell", isActive);
+    td.classList.toggle("sel-top", isTop);
+    td.classList.toggle("sel-right", isRight);
+    td.classList.toggle("sel-bottom", isBottom);
+    td.classList.toggle("sel-left", isLeft);
+    td.classList.toggle("sel-corner-br", isBr);
+
+    if (isBr && !xui.editingCell) {
+      const dot = document.createElement("span");
+      dot.className = "xl-autofill-dot";
+      td.appendChild(dot);
+    }
+  });
+
+  root.querySelectorAll(".xl-col-hdr[data-col-hdr]").forEach((th) => {
+    const c = Number(th.dataset.colHdr);
+    th.classList.toggle("hdr-sel", c >= bounds.c0 && c <= bounds.c1);
+  });
+  root.querySelectorAll(".xl-row-hdr[data-row-hdr]").forEach((td) => {
+    const r = Number(td.dataset.rowHdr);
+    td.classList.toggle("hdr-sel", r >= bounds.r0 && r <= bounds.r1);
+  });
+
+  const nameBox = root.querySelector("#xl-name-box");
+  if (nameBox && document.activeElement !== nameBox) {
+    nameBox.value = formatSelectionLabel(xui.selStart, xui.selEnd);
+  }
+  const fInput = root.querySelector("#xl-formula-input");
+  if (fInput && document.activeElement !== fInput && sheet) {
+    const activeCell = (sheet.cells || {})[xui.selStart] || {};
+    fInput.value = activeCell.f || (activeCell.v !== undefined ? String(activeCell.v) : "");
+  }
+  const statusEl = root.querySelector("#xl-status-summary");
+  if (statusEl) {
+    statusEl.textContent = getExcelStatusSummary(wb, state);
+  }
+}
+
 export function ensureExcelUiState(state) {
   if (!state.excelUi) {
     state.excelUi = {
       selStart: "F4",
       selEnd: "F4",
+      isDragging: false,
       editingCell: "",
       formulaDraft: "",
       showFormulas: false,
@@ -286,7 +360,7 @@ export function renderExcelWorkspace(wb, state) {
   const activeCellObj = (sheet.cells || {})[xui.selStart] || {};
   const barValue = activeCellObj.f || (activeCellObj.v !== undefined ? String(activeCellObj.v) : "");
 
-  const selectedAddrs = new Set(expandRangeAddrs(`${xui.selStart}:${xui.selEnd}`));
+  const selBounds = getSelectionBounds(xui.selStart, xui.selEnd);
   const condMap = buildCondFormatLookup(sheet);
   const sparkMap = {};
   (sheet.sparklines || []).forEach((sp) => { sparkMap[sp.cell.toUpperCase()] = sp; });
@@ -302,23 +376,31 @@ export function renderExcelWorkspace(wb, state) {
   const totalCols = 11; // A..K
   const totalRows = 24;
 
-  let colHeaders = `<th class="xl-corner">◢</th>`;
+  let colHeaders = `<th class="xl-corner" id="xl-select-all">◢</th>`;
   for (let c = 0; c < totalCols; c++) {
     const colL = idxToCol(c);
     const w = (sheet.colWidths || {})[colL] || 112;
-    colHeaders += `<th class="xl-col-hdr" style="width:${w}px;min-width:${w}px">${colL}</th>`;
+    const hdrSel = c >= selBounds.c0 && c <= selBounds.c1;
+    colHeaders += `<th class="xl-col-hdr ${hdrSel ? "hdr-sel" : ""}" data-col-hdr="${c}" style="width:${w}px;min-width:${w}px">${colL}</th>`;
   }
 
   let rowsHtml = "";
   for (let r = 1; r <= totalRows; r++) {
+    const r0 = r - 1;
     const isFrozenBottom = sheet.freezeRow === r;
-    let tds = `<td class="xl-row-hdr ${isFrozenBottom ? "frozen-row-border" : ""}">${r}</td>`;
+    const rowHdrSel = r0 >= selBounds.r0 && r0 <= selBounds.r1;
+    let tds = `<td class="xl-row-hdr ${isFrozenBottom ? "frozen-row-border" : ""} ${rowHdrSel ? "hdr-sel" : ""}" data-row-hdr="${r0}">${r}</td>`;
     for (let c = 0; c < totalCols; c++) {
       const colL = idxToCol(c);
       const addr = `${colL}${r}`;
       const cell = (sheet.cells || {})[addr] || {};
-      const isActive = addr === xui.selStart;
-      const isInRange = selectedAddrs.has(addr);
+      const isInRange = r0 >= selBounds.r0 && r0 <= selBounds.r1 && c >= selBounds.c0 && c <= selBounds.c1;
+      const isActive = r0 === selBounds.activeRow && c === selBounds.activeCol;
+      const isTop = isInRange && r0 === selBounds.r0;
+      const isRight = isInRange && c === selBounds.c1;
+      const isBottom = isInRange && r0 === selBounds.r1;
+      const isLeft = isInRange && c === selBounds.c0;
+      const isBrCorner = isInRange && r0 === selBounds.r1 && c === selBounds.c1;
       const cf = condMap[addr];
       const sp = sparkMap[addr];
 
@@ -344,10 +426,22 @@ export function renderExcelWorkspace(wb, state) {
                      <span class="xl-cell-txt">${esc(disp)}${filterCols.has(addr) ? `<span class="xl-filter-caret">▾</span>` : ""}</span>`;
       }
 
-      tds += `<td class="xl-cell ${isInRange ? "in-range" : ""} ${isActive ? "active-cell" : ""} ${isFrozenBottom ? "frozen-row-border" : ""}"
-                  data-cell="${addr}" style="${st.join(";")}">
+      const cls = [
+        "xl-cell",
+        isInRange ? "in-range" : "",
+        isInRange && selBounds.multi ? "multi-range" : "",
+        isActive ? "active-cell" : "",
+        isTop ? "sel-top" : "",
+        isRight ? "sel-right" : "",
+        isBottom ? "sel-bottom" : "",
+        isLeft ? "sel-left" : "",
+        isBrCorner ? "sel-corner-br" : "",
+        isFrozenBottom ? "frozen-row-border" : ""
+      ].filter(Boolean).join(" ");
+
+      tds += `<td class="${cls}" data-cell="${addr}" data-r="${r0}" data-c="${c}" style="${st.join(";")}">
                 ${innerHtml}
-                ${isActive && !xui.editingCell ? `<span class="xl-autofill-dot"></span>` : ""}
+                ${isBrCorner && !xui.editingCell ? `<span class="xl-autofill-dot"></span>` : ""}
               </td>`;
     }
     rowsHtml += `<tr>${tds}</tr>`;
@@ -358,13 +452,13 @@ export function renderExcelWorkspace(wb, state) {
   return `
     ${renderExcelRibbon(wb, sheet, state, xui)}
     <div class="xl-formula-bar">
-      <input class="xl-name-box" id="xl-name-box" value="${xui.selStart === xui.selEnd ? xui.selStart : `${xui.selStart}:${xui.selEnd}`}" title="Name Box / Jump to Cell" />
+      <input class="xl-name-box" id="xl-name-box" value="${formatSelectionLabel(xui.selStart, xui.selEnd)}" title="Name Box / Jump to Cell" />
       <div class="xl-fx-badge" title="Insert Function">${ICONS.fx}</div>
       <input class="xl-formula-input" id="xl-formula-input" placeholder="Enter value or Excel formula (e.g. =SUM(B2:E2), =VLOOKUP(...), =NPV(...))" value="${esc(barValue)}" />
     </div>
 
     <div class="xl-main-split">
-      <div class="xl-grid-viewport" id="xl-grid-viewport">
+      <div class="xl-grid-viewport" id="xl-grid-viewport" tabindex="0">
         <div class="xl-grid-canvas">
           <table class="xl-grid-table">
             <thead><tr>${colHeaders}</tr></thead>
@@ -461,31 +555,223 @@ export function bindExcelEvents(root, wb, state, rerender, persistWs, rpc) {
     persistWs();
   };
 
-  let draggingRange = false;
+  const clearSelectionRange = () => {
+    const addrs = expandRangeAddrs(`${xui.selStart}:${xui.selEnd}`);
+    sheet.cells = sheet.cells || {};
+    addrs.forEach((a) => {
+      if (sheet.cells[a]) {
+        delete sheet.cells[a].f;
+        sheet.cells[a].v = "";
+      }
+    });
+    evaluateWorkbook(wb);
+    wb.dirty = true;
+    persistWs();
+    rerender();
+  };
+
+  const copySelectionToClipboard = () => {
+    const b = getSelectionBounds(xui.selStart, xui.selEnd);
+    const lines = [];
+    for (let r = b.r0 + 1; r <= b.r1 + 1; r++) {
+      const cols = [];
+      for (let c = b.c0; c <= b.c1; c++) {
+        const cell = (sheet.cells || {})[`${idxToCol(c)}${r}`];
+        cols.push(cell && cell.v !== undefined ? String(cell.v) : "");
+      }
+      lines.push(cols.join("\t"));
+    }
+    const tsv = lines.join("\n");
+    try { navigator.clipboard?.writeText?.(tsv); } catch (_) {}
+    state.toast = `Copied ${formatSelectionLabel(xui.selStart, xui.selEnd)}`;
+    setTimeout(() => { state.toast = ""; rerender(); }, 1800);
+    rerender();
+  };
+
+  const startInlineEdit = (seedText = null) => {
+    xui.isDragging = false;
+    xui.editingCell = xui.selStart;
+    rerender();
+    const ed = root.querySelector("#xl-cell-editor");
+    if (ed) {
+      ed.focus();
+      if (seedText !== null) {
+        ed.value = seedText;
+        ed.setSelectionRange(seedText.length, seedText.length);
+      } else {
+        ed.select();
+      }
+    }
+  };
+
+  if (window.__xlCleanup) {
+    window.__xlCleanup();
+    window.__xlCleanup = null;
+  }
+
+  const viewport = root.querySelector("#xl-grid-viewport");
+
   root.querySelectorAll("[data-cell]").forEach((td) => {
     td.onmousedown = (e) => {
-      if (e.target.tagName === "INPUT") return;
+      if (e.button !== 0 || e.target.tagName === "INPUT") return;
+      e.preventDefault();
+      window.getSelection()?.removeAllRanges?.();
       const addr = td.dataset.cell;
-      if (xui.editingCell && xui.editingCell !== addr) xui.editingCell = "";
-      xui.selStart = addr;
-      xui.selEnd = e.shiftKey ? addr : addr;
-      draggingRange = true;
-      rerender();
-    };
-    td.onmouseenter = (e) => {
-      if (draggingRange && e.buttons === 1) {
-        xui.selEnd = td.dataset.cell;
+      const prevEdit = root.querySelector("#xl-cell-editor");
+      const wasEditingOther = Boolean(xui.editingCell && xui.editingCell !== addr);
+      if (wasEditingOther) {
+        if (prevEdit) commitCellValue(xui.editingCell, prevEdit.value);
+        xui.editingCell = "";
+      }
+      if (e.shiftKey && xui.selStart) {
+        xui.selEnd = addr;
+      } else {
+        xui.selStart = addr;
+        xui.selEnd = addr;
+      }
+      xui.isDragging = true;
+      if (wasEditingOther) {
         rerender();
+        root.querySelector("#xl-grid-viewport")?.focus({ preventScroll: true });
+      } else {
+        applyExcelSelectionDom(root, wb, state);
+        viewport?.focus({ preventScroll: true });
       }
     };
-    td.ondblclick = () => {
+    td.ondblclick = (e) => {
+      e.preventDefault();
+      xui.isDragging = false;
       xui.selStart = xui.selEnd = td.dataset.cell;
       xui.editingCell = td.dataset.cell;
       rerender();
-      root.querySelector("#xl-cell-editor")?.focus();
+      const ed = root.querySelector("#xl-cell-editor");
+      if (ed) { ed.focus(); ed.select(); }
     };
   });
-  window.onmouseup = () => { draggingRange = false; };
+
+  root.querySelectorAll(".xl-col-hdr[data-col-hdr]").forEach((th) => {
+    th.onmousedown = (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      window.getSelection()?.removeAllRanges?.();
+      const cIdx = Number(th.dataset.colHdr);
+      const col = idxToCol(cIdx);
+      if (e.shiftKey && xui.selStart) {
+        xui.selEnd = `${col}24`;
+      } else {
+        xui.selStart = `${col}1`;
+        xui.selEnd = `${col}24`;
+      }
+      applyExcelSelectionDom(root, wb, state);
+      viewport?.focus({ preventScroll: true });
+    };
+  });
+  root.querySelectorAll(".xl-row-hdr[data-row-hdr]").forEach((td) => {
+    td.onmousedown = (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      window.getSelection()?.removeAllRanges?.();
+      const rowNum = Number(td.dataset.rowHdr) + 1;
+      if (e.shiftKey && xui.selStart) {
+        xui.selEnd = `K${rowNum}`;
+      } else {
+        xui.selStart = `A${rowNum}`;
+        xui.selEnd = `K${rowNum}`;
+      }
+      applyExcelSelectionDom(root, wb, state);
+      viewport?.focus({ preventScroll: true });
+    };
+  });
+  const cornerBtn = root.querySelector("#xl-select-all");
+  if (cornerBtn) {
+    cornerBtn.onmousedown = (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      window.getSelection()?.removeAllRanges?.();
+      xui.selStart = "A1";
+      xui.selEnd = "K24";
+      applyExcelSelectionDom(root, wb, state);
+    };
+  }
+
+  const onWindowMove = (e) => {
+    if (!xui.isDragging) return;
+    if ((e.buttons & 1) === 0) {
+      xui.isDragging = false;
+      return;
+    }
+    const targetTd = (e.target && typeof e.target.closest === "function" && e.target.closest("[data-cell]")) ||
+      document.elementFromPoint(e.clientX, e.clientY)?.closest?.("[data-cell]");
+    if (targetTd && root.contains(targetTd) && targetTd.dataset.cell !== xui.selEnd) {
+      xui.selEnd = targetTd.dataset.cell;
+      applyExcelSelectionDom(root, wb, state);
+    }
+  };
+  const onWindowUp = () => {
+    xui.isDragging = false;
+  };
+  const onGridKeyDown = (e) => {
+    if (state.ws.activeApp !== "excel" || xui.editingCell) return;
+    if (e.target && typeof e.target.closest === "function" && e.target.closest("input, textarea, select")) return;
+    const moves = {
+      ArrowUp: [0, -1],
+      ArrowDown: [0, 1],
+      ArrowLeft: [-1, 0],
+      ArrowRight: [1, 0]
+    };
+    const delta = moves[e.key];
+    if (delta) {
+      e.preventDefault();
+      const base = parseCellAddr(e.shiftKey ? (xui.selEnd || xui.selStart) : xui.selStart) || parseCellAddr("A1");
+      const nc = Math.max(0, Math.min(10, base.col + delta[0]));
+      const nr = Math.max(0, Math.min(23, base.row + delta[1]));
+      const nextAddr = `${idxToCol(nc)}${nr + 1}`;
+      if (e.shiftKey) xui.selEnd = nextAddr;
+      else xui.selStart = xui.selEnd = nextAddr;
+      applyExcelSelectionDom(root, wb, state);
+      root.querySelector(`[data-cell="${nextAddr}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      return;
+    }
+    if (e.key === "F2" || (e.key === "Enter" && document.activeElement === viewport)) {
+      e.preventDefault();
+      startInlineEdit();
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "c") {
+      e.preventDefault();
+      copySelectionToClipboard();
+      return;
+    }
+    if (e.key === "Delete" || e.key === "Backspace") {
+      e.preventDefault();
+      clearSelectionRange();
+      return;
+    }
+    if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.length === 1 && document.activeElement === viewport) {
+      e.preventDefault();
+      startInlineEdit(e.key);
+    }
+  };
+  const onSelectStart = (e) => {
+    const t = e.target;
+    if (t && typeof t.closest === "function" && !t.closest("input, textarea, [contenteditable='true']")) {
+      if (root.contains(t) && t.closest("#xl-grid-viewport, .xl-grid-table")) {
+        e.preventDefault();
+      }
+    }
+  };
+  document.addEventListener("selectstart", onSelectStart);
+  window.addEventListener("mousemove", onWindowMove);
+  window.addEventListener("mouseup", onWindowUp);
+  window.addEventListener("blur", onWindowUp);
+  if (viewport) viewport.addEventListener("keydown", onGridKeyDown);
+  window.__xlCleanup = () => {
+    document.removeEventListener("selectstart", onSelectStart);
+    window.removeEventListener("mousemove", onWindowMove);
+    window.removeEventListener("mouseup", onWindowUp);
+    window.removeEventListener("blur", onWindowUp);
+    if (viewport) viewport.removeEventListener("keydown", onGridKeyDown);
+  };
 
   const inlineEd = root.querySelector("#xl-cell-editor");
   if (inlineEd) {
@@ -599,7 +885,10 @@ export function bindExcelEvents(root, wb, state, rerender, persistWs, rpc) {
       const addrs = expandRangeAddrs(`${xui.selStart}:${xui.selEnd}`);
       const eachSel = (fn) => addrs.forEach((a) => { sheet.cells[a] = sheet.cells[a] || { v: "" }; fn(sheet.cells[a]); });
 
-      if (cmd === "toggle-bold") eachSel((c) => { c.b = !c.b; });
+      if (cmd === "copy-cell") {
+        copySelectionToClipboard();
+        return;
+      } else if (cmd === "toggle-bold") eachSel((c) => { c.b = !c.b; });
       else if (cmd === "toggle-italic") eachSel((c) => { c.i = !c.i; });
       else if (cmd === "fill-green") eachSel((c) => { c.bg = c.bg ? "" : "#DCFCE7"; c.fg = c.bg ? "#14532D" : ""; });
       else if (cmd === "align-left") eachSel((c) => { c.align = "left"; });
