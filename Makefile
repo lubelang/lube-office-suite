@@ -1,5 +1,5 @@
 # Lube Office Suite (loffice) - 100% Microsoft Office / 365 Compatible Suite in Lube + Pure C99
-VERSION  := 0.1.1
+VERSION  := 0.1.2
 LUBE_DIR ?= /Volumes/1tb_External/dev/lube
 LUBE      = $(LUBE_DIR)/lube$(EXE)
 CC       ?= cc
